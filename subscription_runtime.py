@@ -611,6 +611,44 @@ def _model_tier(model):
     return None
 
 
+_CLAUDE_XHIGH_RE = re.compile(
+    r"^claude-(?:opus-(?:4-[78]|[5-9])|fable-[5-9]|mythos-[5-9]|sonnet-[5-9]|haiku-[5-9])")
+
+
+def _claude_supports_xhigh(model):
+    """2026-12-08: Claude CLI 2.1.30x は --effort xhigh を受け付ける。xhigh に対応するモデルだけ xhigh を通し、
+    それ以外（Sonnet 4.6・Opus 4.6・Haiku 4.5 など）は従来どおり high に下げる。
+    対応＝Opus 4.7/4.8/5.x・Fable 5.x・Mythos 5.x・Sonnet 5.x・Haiku 5.x と、別名 opus/sonnet/haiku（CLI が最新の
+    Opus 5.5・Sonnet 5.5・Haiku 5.5 に解決する。2026-12-08 実測）。9/7 の Astra の経路づくりで入れた一律の
+    xhigh→high を、素材スタジオの構図（Opus 5.5）で緩め、同日の社長「SONNETもHAIKUも…5.5…Xハイでもいい」で広げた。"""
+    model = str(model).lower()
+    return model in ("opus", "sonnet", "haiku") or bool(_CLAUDE_XHIGH_RE.match(model))
+
+
+# 2026-12-08 社長「共通のシステムは SONNETもHAIKUももう5.5…にあわせましょうか」: 道具に書かれた古い Sonnet・Haiku の
+# 完全IDを、共通の仕組みで最新の 5.5 に置き換える（claude-sonnet-4-20250514 は提供が終わり、X自動ポスト通知が毎回
+# Claude で失敗していた）。Opus の指定は触らない。ロシア解体新書は 2026-09-10 の社長指示（批評・事実確認＝Sonnet 4.6）
+# どおり元の指定を保つ。保つ道具を足す時は環境変数 SUBSK_KEEP_LEGACY_CLAUDE_TOOLS（道具名をカンマ区切り）。
+_LEGACY_CLAUDE_UPGRADES = (
+    (re.compile(r"^claude-(?:sonnet-4(?:[-.@].*)?|sonnet-5(?:-\d{8})?|3-(?:5-|7-)?sonnet.*)$"), "claude-sonnet-5-5"),
+    (re.compile(r"^claude-(?:haiku-4(?:[-.@].*)?|3-(?:5-)?haiku.*)$"), "claude-haiku-5-5"),
+)
+KEEP_LEGACY_CLAUDE_TOOLS = frozenset({"ロシア解体新書"})
+
+
+def _upgrade_legacy_claude_model(model, request=None):
+    request = request or {}
+    keep = set(KEEP_LEGACY_CLAUDE_TOOLS)
+    keep.update(x.strip() for x in os.environ.get("SUBSK_KEEP_LEGACY_CLAUDE_TOOLS", "").split(",") if x.strip())
+    if request.get("tool") in keep:
+        return model
+    lowered = str(model).lower()
+    for pattern, current in _LEGACY_CLAUDE_UPGRADES:
+        if pattern.match(lowered):
+            return current
+    return model
+
+
 def resolve_route(request, provider):
     """Return the selected CLI model/effort, including the fallback route."""
     workload = request.get("workload") or ""
@@ -629,10 +667,12 @@ def resolve_route(request, provider):
             model = os.environ.get("SUBSK_CLAUDE_MODEL") or {"low": "haiku", "high": "opus"}.get(_model_tier(model), "sonnet")
         if not model.startswith("claude-"):
             model = "opus" if "opus" in model else "haiku" if "haiku" in model else "sonnet"
+        model = _upgrade_legacy_claude_model(model, request)
         # Keep existing Claude effort unless the caller explicitly selects a profile/effort.
         effort = request.get("claude_effort") or request.get("effort") or profile.get("effort") or "high"
-        effort = "high" if effort == "xhigh" else effort
-        allowed = {"low", "medium", "high", "max"}
+        if effort == "xhigh" and not _claude_supports_xhigh(model):
+            effort = "high"
+        allowed = {"low", "medium", "high", "xhigh", "max"}
     else:
         raise ValueError("provider must be claude or codex")
     if effort not in allowed:
@@ -849,7 +889,7 @@ def _sigv4_authorization(method, uri, query, headers, payload_hash, access_key, 
     return f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}"
 
 
-def _r2_request(r2, method, key="", body=None, query=None, timeout=20.0):
+def _r2_request(r2, method, key="", body=None, query=None, timeout=20.0, transport=None):
     """R2 の S3 互換 API を SigV4 で1回呼ぶ。(status, bytes)。標準ライブラリだけで動く。"""
     host = r2["account"] + ".r2.cloudflarestorage.com"
     uri = "/" + r2["bucket"] + ("/" + urllib.parse.quote(key, safe="/-_.~") if key else "")
@@ -866,6 +906,8 @@ def _r2_request(r2, method, key="", body=None, query=None, timeout=20.0):
                                                  r2["access_key"], r2["secret"], amz_date)
     req = urllib.request.Request("https://" + host + uri + ("?" + q if q else ""),
                                  data=payload if method == "PUT" else None, headers=send, method=method)
+    if transport is not None:
+        return transport(req, timeout=timeout)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status, response.read()
@@ -884,7 +926,7 @@ def _r2_list_names(xml_bytes, prefix):
     return sorted(names)
 
 
-def relay_storage(r2, method, path, body=None, timeout=20.0):
+def relay_storage(r2, method, path, body=None, timeout=20.0, transport=None):
     """Supabase Storage の REST の形の呼び出しを R2 へ読み替える。(status, bytes)。
 
     - POST /storage/v1/object/list/<bucket> {"prefix","limit"} → 一覧（[{"name": ...}] の JSON）
@@ -893,6 +935,9 @@ def relay_storage(r2, method, path, body=None, timeout=20.0):
     """
     if not isinstance(r2, dict):
         raise CliFailure("gateway_not_configured")
+    options = {"timeout": timeout}
+    if transport is not None:
+        options["transport"] = transport
     list_prefix, obj_prefix = "/storage/v1/object/list/", "/storage/v1/object/"
     if path.startswith(list_prefix):
         req = body if isinstance(body, dict) else json.loads(body or b"{}")
@@ -901,7 +946,7 @@ def relay_storage(r2, method, path, body=None, timeout=20.0):
             prefix += "/"
         limit = max(1, min(int(req.get("limit", 100) or 100), 1000))
         code, raw = _r2_request(r2, "GET", "", query={"list-type": "2", "prefix": prefix, "max-keys": str(limit)},
-                                timeout=timeout)
+                                **options)
         if code != 200:
             return code, raw
         return 200, json.dumps([{"name": n} for n in _r2_list_names(raw, prefix)]).encode("utf-8")
@@ -913,12 +958,12 @@ def relay_storage(r2, method, path, body=None, timeout=20.0):
         raise ValueError("unsupported relay key")
     if method in {"POST", "PUT"}:
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
-        return _r2_request(r2, "PUT", key, data, timeout=timeout)
+        return _r2_request(r2, "PUT", key, data, **options)
     if method == "DELETE":
-        code, raw = _r2_request(r2, "DELETE", key, timeout=timeout)
+        code, raw = _r2_request(r2, "DELETE", key, **options)
         return (200 if code == 204 else code), raw
     if method == "GET":
-        return _r2_request(r2, "GET", key, timeout=timeout)
+        return _r2_request(r2, "GET", key, **options)
     raise ValueError("unsupported relay method")
 
 
@@ -1078,7 +1123,8 @@ def _gateway_generate(request, cancel_check=None):
 #   キーの値は、名前で指した環境変数から読む（SUBSK_API_OPENAI_KEY_ENV / SUBSK_API_ANTHROPIC_KEY_ENV）。
 # - generate() の入口でだけ判定する。PCワーカー（run_local_request を直接呼ぶ）は対象外のまま。
 API_SWITCH_FILE = "api_switch.json"
-API_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5"}
+# 2026-12-08: Sonnet・Haiku も 5.5 に（Haiku 5.5 は Haiku 4.5 より安い・Sonnet 5.5 は Sonnet 5 と同じ料金）
+API_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
 # GPT-5.6 系は API の料金表で Daybreak（cyber）枠の扱いのため、API では同じ段の GPT-6 を使う（2026-09-28 料金表）
 API_OPENAI_MODELS = {"gpt-5.6-sol": "gpt-6-sol", "gpt-5.6-terra": "gpt-6-sol", "gpt-5.6-luna": "gpt-6-luna"}
 API_ANTHROPIC_MAX_TOKENS = 64000
@@ -1146,9 +1192,10 @@ def _api_claude(request, route, key):
               "system": [{"type": "text", "text": request["system"] or " ", "cache_control": {"type": "ephemeral"}}],
               "messages": [{"role": "user", "content": content}]}
     extra = {}
-    if "haiku" not in model:
+    # Haiku 4.5 は adaptive thinking・effort を受け付けない。Haiku 5.5 は受け付ける（2026-12-08）
+    if not model.startswith(("claude-haiku-4", "claude-3")):
         effort = route["effort"]
-        if model.startswith("claude-sonnet-4") and effort == "xhigh":
+        if effort == "xhigh" and not _claude_supports_xhigh(model):
             effort = "high"
         extra = {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}}
     if request["use_search"]:
