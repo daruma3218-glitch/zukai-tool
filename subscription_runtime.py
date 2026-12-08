@@ -31,12 +31,18 @@ from types import SimpleNamespace
 
 POLICY_VERSION = "2026-09-06-cli-only-v1"
 ROUTING_VERSION = "2026-09-07-editorial-v2"
+# 2026-12-08 社長「全体として共通システムは新しいモデルを呼び出して使えるようにしておいてほしい。エラーが起きないように」:
+# 系列ごとの最新。道具に書かれた古い名前はここへ置き換えて呼ぶ（resolve_route）。新しいモデルが出たらここだけ直す。
+# どれも 2026-12-08 にサブスクの CLI（Claude 2.1.302・Codex の ChatGPT 契約）で実際に答えが返るのを確認した。
+LATEST_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+                        "fable": "claude-fable-5-2"}
+LATEST_CODEX_MODELS = {"astra": "gpt-6.2-astra", "sol": "gpt-6.2-sol", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
 # Explicit stages only. A workload never overrides a caller's explicit model.
 WORKLOAD_PROFILES = {
     "classification": {"model": "haiku", "effort": "low"},
     "standard": {"model": "sonnet", "effort": "medium"},
-    "claude_review": {"model": "claude-fable-5-1", "effort": "high"},
-    **{name: {"model": "gpt-6-astra", "effort": "high"} for name in (
+    "claude_review": {"model": LATEST_CLAUDE_MODELS["fable"], "effort": "high"},
+    **{name: {"model": LATEST_CODEX_MODELS["astra"], "effort": "high"} for name in (
         "research_selection", "manuscript_structure", "manuscript_rewrite",
         "assets_plan", "assets_review", "system_design", "academy_design",
         "publishing_design", "briefing_judgment", "channel_structure",
@@ -522,8 +528,15 @@ def _failure_detail(out, err):
     return ""
 
 
+# 2026-12-08: 提供の終わったモデル・知らないモデルの応答（実測の文面）。run_local_request が使えるモデルに替えて続ける
+_MODEL_UNAVAILABLE_MARKS = ("issue with the selected model", "may not exist or you may not have access",
+                            "unrecognized_model", "model is not supported", "model_not_found")
+
+
 def _failure_code(code, out, err):
     combined = (out+"\n"+err).lower()
+    if any(s in combined for s in _MODEL_UNAVAILABLE_MARKS):
+        return "model_unavailable"
     if any(s in combined for s in ("usage limit","rate limit","quota","hit your limit","429")):
         return "usage_limit"
     if any(s in combined for s in ("unauthorized","authentication","not logged in","401","login required")):
@@ -589,7 +602,8 @@ def _model_for_codex(request):
     configured = os.environ.get("SUBSK_CODEX_MODEL", "")
     if not configured:
         tier = _model_tier(requested)
-        configured = {"low": "gpt-5.6-luna", "medium": "gpt-5.6-sol", "high": "gpt-6-astra"}.get(tier, "")
+        configured = {"low": LATEST_CODEX_MODELS["luna"], "medium": LATEST_CODEX_MODELS["sol"],
+                      "high": LATEST_CODEX_MODELS["astra"]}.get(tier, "")
     if not configured:
         try:
             import tomllib
@@ -625,28 +639,57 @@ def _claude_supports_xhigh(model):
     return model in ("opus", "sonnet", "haiku") or bool(_CLAUDE_XHIGH_RE.match(model))
 
 
-# 2026-12-08 社長「共通のシステムは SONNETもHAIKUももう5.5…にあわせましょうか」: 道具に書かれた古い Sonnet・Haiku の
-# 完全IDを、共通の仕組みで最新の 5.5 に置き換える（claude-sonnet-4-20250514 は提供が終わり、X自動ポスト通知が毎回
-# Claude で失敗していた）。Opus の指定は触らない。ロシア解体新書は 2026-09-10 の社長指示（批評・事実確認＝Sonnet 4.6）
-# どおり元の指定を保つ。保つ道具を足す時は環境変数 SUBSK_KEEP_LEGACY_CLAUDE_TOOLS（道具名をカンマ区切り）。
+# 2026-12-08 社長「共通のシステムは SONNETもHAIKUももう5.5…にあわせましょうか」→ 同日「ロシア解体新書の批評と事実確認は
+# 新しいモデルにしておいて。というか全体として共通システムは新しいモデルを呼び出して使えるようにしておいてほしい。
+# エラーが起きないように」: 道具に書かれた古いモデル名を、共通の仕組みで系列ごとの最新（LATEST_*）に置き換える
+# （claude-sonnet-4-20250514 は提供が終わり、X自動ポスト通知の Claude が 11/24〜毎回失敗していた）。ロシア解体新書も対象。
+# 古い指定を残したい道具だけ、環境変数 SUBSK_KEEP_LEGACY_MODEL_TOOLS（道具名をカンマ区切り）で除く。
 _LEGACY_CLAUDE_UPGRADES = (
-    (re.compile(r"^claude-(?:sonnet-4(?:[-.@].*)?|sonnet-5(?:-\d{8})?|3-(?:5-|7-)?sonnet.*)$"), "claude-sonnet-5-5"),
-    (re.compile(r"^claude-(?:haiku-4(?:[-.@].*)?|3-(?:5-)?haiku.*)$"), "claude-haiku-5-5"),
+    (re.compile(r"^claude-(?:opus-4(?:[-.@].*)?|opus-5(?:-\d{8})?|3-opus.*)$"), "opus"),
+    (re.compile(r"^claude-(?:sonnet-4(?:[-.@].*)?|sonnet-5(?:-\d{8})?|3-(?:5-|7-)?sonnet.*)$"), "sonnet"),
+    (re.compile(r"^claude-(?:haiku-4(?:[-.@].*)?|3-(?:5-)?haiku.*)$"), "haiku"),
+    (re.compile(r"^claude-fable-5(?:-1)?(?:-\d{8})?$"), "fable"),
 )
-KEEP_LEGACY_CLAUDE_TOOLS = frozenset({"ロシア解体新書"})
+_CODEX_MODEL_RE = re.compile(r"^gpt-(\d+(?:\.\d+)*)-(astra|sol|terra|luna)$")
+
+
+def _keeps_legacy_model(request):
+    keep = {x.strip() for name in ("SUBSK_KEEP_LEGACY_MODEL_TOOLS", "SUBSK_KEEP_LEGACY_CLAUDE_TOOLS")
+            for x in os.environ.get(name, "").split(",") if x.strip()}
+    return (request or {}).get("tool") in keep
 
 
 def _upgrade_legacy_claude_model(model, request=None):
-    request = request or {}
-    keep = set(KEEP_LEGACY_CLAUDE_TOOLS)
-    keep.update(x.strip() for x in os.environ.get("SUBSK_KEEP_LEGACY_CLAUDE_TOOLS", "").split(",") if x.strip())
-    if request.get("tool") in keep:
+    if _keeps_legacy_model(request):
         return model
     lowered = str(model).lower()
-    for pattern, current in _LEGACY_CLAUDE_UPGRADES:
+    for pattern, family in _LEGACY_CLAUDE_UPGRADES:
         if pattern.match(lowered):
-            return current
+            return LATEST_CLAUDE_MODELS[family]
     return model
+
+
+def _version_tuple(text):
+    return tuple(int(x) for x in str(text).split("."))
+
+
+def _upgrade_legacy_codex_model(model, request=None):
+    """gpt-<版>-<系列> が系列の最新より古ければ最新へ（新しい版の指定はそのまま）。"""
+    match = _CODEX_MODEL_RE.match(str(model).lower())
+    if not match or _keeps_legacy_model(request):
+        return model
+    latest = LATEST_CODEX_MODELS[match.group(2)]
+    newest = _CODEX_MODEL_RE.match(latest).group(1)
+    return latest if _version_tuple(match.group(1)) < _version_tuple(newest) else model
+
+
+def _model_unavailable_fallback(provider, model):
+    """モデルが見つからない・使えない時の代わり。Claude は系列の別名（CLI が最新に解決）、Codex は設定の既定。"""
+    if provider == "claude":
+        lowered = str(model).lower()
+        alias = "haiku" if "haiku" in lowered else "sonnet" if "sonnet" in lowered else "opus"
+        return alias if alias != lowered else None
+    return "" if model else None
 
 
 def resolve_route(request, provider):
@@ -657,8 +700,12 @@ def resolve_route(request, provider):
     profile = WORKLOAD_PROFILES.get(workload, {})
     requested = str(request.get("model") or profile.get("model", "sonnet"))
     fallback = request.get("fallback_model") if request.get("primary") != provider else None
+    override = request.get("_model_override_" + provider)  # モデルが使えなかった時の代わり（run_local_request が付ける）
     if provider == "codex":
         model = str(fallback or _model_for_codex({**request, "model": requested}))
+        model = _upgrade_legacy_codex_model(model, request)
+        if override is not None:
+            model = str(override)
         effort = request.get("codex_effort") or request.get("effort") or profile.get("effort") or _model_tier(requested) or "high"
         allowed = {"low", "medium", "high", "xhigh", "max"}
     elif provider == "claude":
@@ -666,8 +713,12 @@ def resolve_route(request, provider):
         if model.startswith(("gpt-", "o3", "o4")):
             model = os.environ.get("SUBSK_CLAUDE_MODEL") or {"low": "haiku", "high": "opus"}.get(_model_tier(model), "sonnet")
         if not model.startswith("claude-"):
-            model = "opus" if "opus" in model else "haiku" if "haiku" in model else "sonnet"
+            lowered = model.lower()
+            model = ("opus" if "opus" in lowered else "haiku" if "haiku" in lowered
+                     else LATEST_CLAUDE_MODELS["fable"] if "fable" in lowered else "sonnet")
         model = _upgrade_legacy_claude_model(model, request)
+        if override:
+            model = str(override)
         # Keep existing Claude effort unless the caller explicitly selects a profile/effort.
         effort = request.get("claude_effort") or request.get("effort") or profile.get("effort") or "high"
         if effort == "xhigh" and not _claude_supports_xhigh(model):
@@ -813,6 +864,16 @@ def run_local_request(request, cancel_check=None):
                       "elapsed_s":round(time.monotonic()-started,1), **routes[provider]}
                 attempts.append(item)
                 _record(request,outcome="retry_failed",**item)
+                if reason=="model_unavailable":
+                    # 2026-12-08: 指定のモデルが使えない（提供終了・名前の誤り）。同じモデルで繰り返さず、Claude は系列の別名
+                    # （CLI が最新に解決）、Codex は設定の既定のモデルに替えて続ける（社長「エラーが起きないように」）
+                    key="_model_override_"+provider
+                    substitute=None if key in request else _model_unavailable_fallback(provider,routes[provider]["model"])
+                    if substitute is None:
+                        break
+                    request={**request,key:substitute}
+                    routes[provider]=resolve_route(request,provider)
+                    continue
                 if reason in {"cli_missing","unsupported_attachment","attachment_too_long","billing_route_rejected","output_too_long",
                               "timeout"}:
                     break
@@ -1124,9 +1185,12 @@ def _gateway_generate(request, cancel_check=None):
 # - generate() の入口でだけ判定する。PCワーカー（run_local_request を直接呼ぶ）は対象外のまま。
 API_SWITCH_FILE = "api_switch.json"
 # 2026-12-08: Sonnet・Haiku も 5.5 に（Haiku 5.5 は Haiku 4.5 より安い・Sonnet 5.5 は Sonnet 5 と同じ料金）
-API_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+API_CLAUDE_MODELS = {name: LATEST_CLAUDE_MODELS[name] for name in ("opus", "sonnet", "haiku")}
 # GPT-5.6 系は API の料金表で Daybreak（cyber）枠の扱いのため、API では同じ段の GPT-6 を使う（2026-09-28 料金表）
-API_OPENAI_MODELS = {"gpt-5.6-sol": "gpt-6-sol", "gpt-5.6-terra": "gpt-6-sol", "gpt-5.6-luna": "gpt-6-luna"}
+# 2026-12-08: CLI の最新（GPT-6.2・6.1）は API での提供と料金を確かめていないので、API では確かめ済みの GPT-6 に戻して呼ぶ
+API_OPENAI_MODELS = {"gpt-5.6-sol": "gpt-6-sol", "gpt-5.6-terra": "gpt-6-sol", "gpt-5.6-luna": "gpt-6-luna",
+                     "gpt-6.2-astra": "gpt-6-astra", "gpt-6.2-sol": "gpt-6-sol", "gpt-6.1-sol": "gpt-6-sol",
+                     "gpt-6.1-terra": "gpt-6-sol"}
 API_ANTHROPIC_MAX_TOKENS = 64000
 API_PAUSE_TURNS = 5
 
