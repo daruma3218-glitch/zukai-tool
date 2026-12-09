@@ -34,12 +34,13 @@ from safe_images import open_image
 
 
 # ===== モデル設定 =====
-# 2026-10-07 社長指示: Google の画像生成は Nano Banana 2.1（最新）を使う。
-DEFAULT_GEMINI_MODEL = "gemini-nano-banana-2.1"
+# 2026-12-09 社長指示: Google の画像生成は Nano Banana 3（12/8 公開の最新）を使う（10/7〜12/8 は 2.1）。
+DEFAULT_GEMINI_MODEL = "gemini-nano-banana-3"
 # 以前の既定・終了予定のモデル。Render の GEMINI_IMAGE_MODEL に残っていても既定へ読み替える。
 LEGACY_GEMINI_IMAGE_MODELS = {
     "gemini-3.1-flash-image-preview", "gemini-3.1-flash-image", "gemini-2.5-flash-image",
     "gemini-3-pro-image-preview", "gemini-3-pro-image",
+    "gemini-nano-banana-2.1",  # 10/7〜12/8 の既定
 }
 # 2026-11-05: 通常生成は2.6 Flare、手直しは2.6 Sunburst。
 DEFAULT_OPENAI_MODEL = "gpt-image-2.6-flare"
@@ -68,7 +69,7 @@ def resolve_edit_model() -> str:
 
 
 def resolve_gemini_image_model(model: str | None) -> str:
-    """空・旧モデル名なら既定（Nano Banana 2.1）を返す。"""
+    """空・旧モデル名なら既定（Nano Banana 3）を返す。"""
     model = (model or "").strip()
     return DEFAULT_GEMINI_MODEL if not model or model in LEGACY_GEMINI_IMAGE_MODELS else model
 
