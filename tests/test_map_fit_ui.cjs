@@ -196,3 +196,52 @@ test('古いジョブ（おすすめの記録なし）でもボタンは出し�
   assert.doesNotMatch(mapCard, /おすすめ/);
   assert.doesNotMatch(mapCard, /bg-sky-700/);
 });
+
+
+test('番号と拡大内の移動は候補単位と箇所単位を区別し、手直しと採用を送信しない', async () => {
+  const items = Array.from({length:8}, (_, n) => ({
+    index:n+1, group:Math.floor(n/2)+1, variant:n%2 ? 'b' : 'a', status:'ok',
+    filename:'diagram_' + (n+1) + '.png', section:n<6 ? '先' : '後'
+  }));
+  const p = page({items, adopted:['diagram_4__e1.png'], needs_revision:['diagram_4.png','diagram_7.png'],
+    edits:[{source:'diagram_4.png',output:'diagram_4__e1.png',status:'ok',action:'instruct'}]});
+  await p.run('pollItems()');
+  p.run("selectionView.chapter='先'; rebuildGrid(Object.values(knownItems)); reviewNextUnadopted()");
+  assert.equal(p.run('modalState.idx'), 1);
+  p.element('instructText').value = '１枚目の入力';
+  p.run("seekModal('pending')");
+  assert.equal(p.run('modalState.idx'), 5); // 同じ箇所の2案目と、手直し版を採用した次の箇所は飛ばす
+  p.run("seekModal('pending')");
+  assert.equal(p.element('instructText').value, '１枚目の入力');
+  p.run("seekModal('revision')");
+  assert.equal(p.run('modalState.idx'), 4);
+  assert.equal(p.element('modalFlagged').disabled, true);
+  assert.equal(p.element('modalChosenVersion').classList.contains('hidden'), false);
+  p.run('showAdoptedVersion()');
+  assert.equal(p.run('modalState.shown'), 'diagram_4__e1.png');
+  p.run('closeModal()');
+  p.element('figure-number').value = 'Ｎｏ．００４ｂ';
+  p.run('openFigureNumber()');
+  assert.equal(p.run('modalState.idx'), 8);
+  assert.equal(p.element('modalPosition').textContent, '2 / 2枚');
+  assert.equal(p.element('modalPending').disabled, true);
+  assert.equal(p.run('selectionView.chapter'), '先');
+  p.run('closeModal()');
+  p.element('figure-number').value = '2';
+  p.run('openFigureNumber()');
+  assert.equal(p.run('modalState.shown'), 'diagram_4__e1.png');
+  assert.equal(p.posts.length, 0);
+});
+
+test('章・要修正で絞った時の確認は表示範囲の印へ進み、該当なしでは開かない', async () => {
+  const items = mapJob.items.map((i,n) => ({...i,section:n ? '後' : '先'}));
+  const p = page({...mapJob, items, needs_revision:['diagram_002.png']});
+  await p.run('pollItems()');
+  p.run("selectionView.status='revision'; selectionView.chapter='先'; rebuildGrid(Object.values(knownItems)); reviewNextUnadopted()");
+  assert.equal(p.element('reviewNextBtn').disabled, true);
+  assert.equal(p.run('modalState'), null);
+  p.run("selectionView.chapter='後'; rebuildGrid(Object.values(knownItems)); reviewNextUnadopted()");
+  assert.equal(p.run('modalState.idx'), 2);
+  assert.equal(p.element('selectionStart').disabled, false);
+  assert.equal(p.posts.length, 0);
+});

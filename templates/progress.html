@@ -71,13 +71,79 @@
 #adoptedBtn::before { content:""; width:26px; height:26px; flex:0 0 26px; background:currentColor; mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222.3%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%2016v5h16v-5M12%203v12m-5-5%205%205%205-5%22%2F%3E%3C%2Fsvg%3E") center/contain no-repeat; }
 #adoptedBtn.bg-purple-700 { background:#7553c8; border-color:#7553c8; box-shadow:0 3px 0 #52388f; }
 @media(max-width:600px) { #reviewNextBtn,#adoptedBtn { width:100%; justify-content:center; } }
-</style>
+    /* 採用・手直しの印で元の図の文字を隠さない。 */
+    .figure-bar { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-height:42px; padding:4px 6px; background:#faf9fc; }
+    .figure-label { font:700 12px ui-monospace,monospace; color:#503391; letter-spacing:.025em; }
+    .figure-kind { max-width:46%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#46485b; font-size:12px; }
+    .figure-version { border-radius:6px; padding:2px 5px; font-size:11px; }
+    .figure-star { display:grid; place-items:center; line-height:1; margin-left:auto; color:#714913; font-size:22px; border-radius:9px; background:#fff; border:1px solid #dfd5c7; width:38px; height:36px; }
+    .figure-star[aria-pressed=true] { color:#614000; background:#ffdf76; border-color:#dbad26; }
+    .figure-star:hover { box-shadow:0 0 0 2px #facc15; }
+    .figure-open:focus-visible, .figure-star:focus-visible { outline:3px solid #7553c8; outline-offset:-3px; }
+    .figure-open img { object-fit:contain; }
+    .figure-options[data-count="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .figure-options[data-count="1"] { grid-template-columns:minmax(0,560px); }
+    #selectionTools select { max-width:100%; min-width:0; width:100%; }
+    .selection-actions > label { min-width:0; max-width:17rem; }
+    .selection-help { margin-top:6px; }
+    .selection-help summary { width:fit-content; cursor:pointer; color:#6740ad; }
+    .selection-help p { margin:7px 0; line-height:1.65; }
+    #numberJump, #numberJump label { display:flex; gap:6px; align-items:center; }
+    #numberJump { font-size:13px; color:#322458; height:40px; max-width:100%; }
+    #numberJump label { flex:none; font-weight:600; }
+    #numberJump input { min-width:0; width:113px; height:100%; border-radius:8px; border:1px solid #cec8de; padding:0 10px; }
+    #numberJump button { white-space:nowrap; height:100%; padding:0 15px; border-radius:8px; background:#6742b2; color:white; font-weight:600; }
+    #numberJump button:hover { background:#502c9c; }
+    .modal-linear, .modal-seek { display:flex; align-items:center; gap:10px; }
+    .modal-browse button { font-size:14px; }
+    .modal-browse button:enabled:hover { border-color:#7956be; background:#efebfe; }
+    .modal-browse button:disabled { opacity:.62; color:#54505f; background:transparent; border-color:#ddd9eb; }
+    #modalFlagged:enabled { background:#fff8ed; color:#883e04; border-color:#f0bb84; }
+    #reviewNextBtn::before { display:none; }
+    #modalAdopt.bg-amber-400 { color:#553600; }
+    @media(max-width:800px) {
+      .modal-browse { flex-direction:column; gap:6px; }
+      .modal-linear, .modal-seek { gap:5px; justify-content:space-between; width:100%; }
+      .modal-seek button { flex:1; }
+      .modal-browse button { font-size:13px; padding-inline:7px; }
+      #modalPosition { white-space:nowrap; }
+      .modal-heading { gap:4px; padding:10px 14px; }
+      #modalTitle { max-height:3em; overflow:auto; overflow-wrap:anywhere; }
+      #modalPanel { overflow-wrap:anywhere; }
+      #modalDownload { display:flex; align-items:center; }
+      .modal-heading > div:last-child { justify-content:space-between; width:100%; }
+    }
+    @media(max-width:640px) {
+      #studioHeader > div { padding-inline:14px; }
+      #studioHeader > div > div { gap:8px; }
+      #studioHeader .font-mono { display:none; }
+      main { padding-inline:12px!important; }
+      div:has(> #selectionTools) { padding:10px; }
+      .selection-actions { gap:6px 10px; }
+      .selection-actions > label { flex:1 1 40%; max-width:none; }
+      #selectionTools select { padding-inline:7px; }
+      #numberJump { width:100%; }
+      #numberJump input { flex:1; width:0; font-size:16px; }
+      .figure-options { gap:7px; }
+      .figure-options .figure-kind { width:100%; order:2; max-width:none; }
+      .figure-options .figure-bar { gap:2px; padding:3px 5px; }
+      .figure-options .figure-version { order:3; }
+      #imgGrid [data-selection-anchor]:not(.grid-card) { padding:7px; }
+      .grid-card > button[onclick^="toggleRevision"] { min-height:42px; }
+    }
+    @media(max-width:360px) {
+      .modal-linear button { padding-inline:5px; font-size:12px; }
+      #modal .modal-browse { padding:6px; }
+      #numberJump label { gap:4px; }
+      #numberJump button { padding-inline:9px; }
+    }
+  </style>
 {% include '_studio_icons.html' %}
 </head>
 <body class="bg-gray-50 min-h-screen">
 
   <!-- Navbar -->
-  <nav class="bg-white/90 backdrop-blur border-b border-gray-200 sticky top-0 z-50">
+  <nav id="studioHeader" class="bg-white/90 backdrop-blur border-b border-gray-200 sticky top-0 z-50">
     <div class="max-w-7xl mx-auto px-6 min-h-14 py-2 flex flex-wrap gap-2 items-center justify-between">
       <a href="/" class="flex items-center gap-2.5">
         <img src="/static/brand/favicon.svg?v=20261016" width="32" height="32" alt="" class="shrink-0">
@@ -228,7 +294,7 @@
             </div>
           </div>
           <div id="selectionTools" class="selection-tools hidden bg-white/95 backdrop-blur border border-purple-100 rounded-xl p-3 mb-4 shadow-sm">
-            <div class="flex flex-wrap items-end gap-3">
+            <div class="selection-actions flex flex-wrap items-end gap-3">
               <label class="text-xs text-gray-600">章
                 <select id="chapterFilter" onchange="changeSelectionFilter()" class="block mt-1 max-w-full sm:max-w-64 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900">
                   <option value="">すべての章</option>
@@ -241,11 +307,17 @@
                   <option value="revision">要修正だけ</option>
                 </select>
               </label>
+              <form id="numberJump" role="search" aria-label="図解番号で探す" onsubmit="event.preventDefault(); openFigureNumber()">
+                <label for="figure-number"><img src="/static/brand/find-number-v1.webp" width="26" height="26" alt="">図解番号</label>
+                <input id="figure-number" type="text" placeholder="例 3b" maxlength="24" autocomplete="off" oninput="this.setCustomValidity('')" required>
+                <button type="submit">開く</button>
+              </form>
+              <button id="selectionStart" type="button" onclick="reviewNextUnadopted()" class="hidden rounded-lg px-3 py-2 text-sm font-medium bg-purple-50 text-purple-800 border border-purple-200 disabled:opacity-60">この範囲を確認</button>
               <button id="resetSelectionBtn" type="button" onclick="resetSelectionFilters()" class="hidden rounded-lg px-3 py-2 text-sm text-purple-700 hover:bg-purple-50">絞り込みを解除</button>
               <button id="resumeSelectionBtn" type="button" onclick="resumeSelection()" class="hidden rounded-lg border border-purple-200 px-3 py-2 text-sm text-purple-700 hover:bg-purple-50">前回の位置へ</button>
             </div>
             <p id="selectionCount" class="mt-2 text-xs font-medium text-gray-700" aria-live="polite"></p>
-            <p class="mt-1 text-xs text-gray-500">同じ箇所の候補はまとめて表示。未選定＝どの候補も未採用。要修正＝自分で付けた印。</p>
+            <details class="selection-help text-xs text-gray-600"><summary>番号と選定状況の見方</summary><p>番号だけで採用中の案か先頭の案を、003b のように入力すると指定した案を開きます。絞り込み外ではその番号の候補だけを確認できます。未選定は全案が未採用の箇所、要修正は印を付けた画像のある箇所です。</p></details>
             <p id="selectionResumeNote" class="mt-1 text-xs text-gray-500" role="status">表示位置と絞り込みは、このブラウザに保存します。</p>
             <p id="selectionError" class="hidden mt-2 text-xs text-red-700" role="alert"></p>
           </div>
@@ -288,13 +360,21 @@
           <button id="modalClose" type="button" onclick="closeModal()" aria-label="拡大表示を閉じる" class="text-gray-400 hover:text-gray-700 text-2xl leading-none">&times;</button>
         </div>
       </div>
-      <nav class="modal-browse" aria-label="拡大したまま画像を移動"><button id="modalPrevious" type="button" onclick="moveModal(-1)">← 前の画像</button><span id="modalPosition" class="text-xs text-purple-800" role="status"></span><button id="modalNext" type="button" onclick="moveModal(1)">次の画像 →</button></nav>
+      <nav class="modal-browse" aria-label="拡大したまま画像を移動">
+        <div class="modal-linear"><button id="modalPrevious" type="button" onclick="moveModal(-1)">← 前の画像</button><span id="modalPosition" class="text-xs text-purple-800" role="status"></span><button id="modalNext" type="button" onclick="moveModal(1)">次の画像 →</button></div>
+        <div class="modal-seek">
+          <button id="modalPending" type="button" onclick="seekModal('pending')" title="採用が決まっていない別の箇所に移動">次の未選定へ</button>
+          <button id="modalFlagged" type="button" onclick="seekModal('revision')" title="要修正の印がある別の画像に移動">次の要修正へ</button>
+        </div>
+      </nav>
+      <p id="modalScope" class="hidden text-xs px-5 py-2 bg-purple-50 text-purple-900" role="status">絞り込みの外にある番号です。この番号の候補だけを表示しています。</p>
       <div class="bg-gray-100 flex items-center justify-center p-4">
         <img id="modalImg" src="" class="max-w-full max-h-[56vh] object-contain rounded-lg shadow">
       </div>
       <div class="px-5 py-3 border-t border-gray-200">
         <div class="flex flex-wrap items-center gap-2">
           <button id="modalAdopt" onclick="toggleShownAdopted()" class="px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-400 text-amber-700 hover:bg-amber-50">☆ この版を採用</button>
+          <button id="modalChosenVersion" type="button" onclick="showAdoptedVersion()" class="hidden px-3 py-1.5 rounded-lg text-sm border border-purple-300 text-purple-900">採用版を見る</button>
           <button id="modalRevision" type="button" onclick="toggleRevision(modalState.idx)" class="px-3 py-1.5 rounded-lg text-sm border border-orange-300 text-orange-800">要修正にする</button>
         </div>
         <details id="modalEditTools" class="modal-edit-tools">
@@ -480,8 +560,23 @@
         return true;
       });
     }
+    const selectionTools = document.getElementById('selectionTools');
+    const studioHeader = document.getElementById('studioHeader');
+    let pinTools = true, headerHeight = 56;
     function selectionTopGap() {
-      return 72 + (document.getElementById('selectionTools').offsetHeight || 160);
+      return headerHeight + 16 + (pinTools ? selectionTools.offsetHeight : 0);
+    }
+    if (window.ResizeObserver) {
+      function measureSelection() {
+        headerHeight = studioHeader.offsetHeight;
+        pinTools = headerHeight + selectionTools.offsetHeight < window.innerHeight * 0.43;
+        selectionTools.style.top = studioHeader.offsetHeight + 'px';
+        selectionTools.style.position = pinTools ? 'sticky' : 'static';
+      }
+      const observer = new ResizeObserver(measureSelection);
+      observer.observe(studioHeader);
+      observer.observe(selectionTools);
+      window.addEventListener('resize', measureSelection);
     }
     function rememberSelectionPosition() {
       if (selectionRestorePending) return;
@@ -583,10 +678,10 @@
       let inner = '';
       if (status === 'ok' && filename) {
         inner = `
-          <div class="aspect-video bg-gray-100 overflow-hidden cursor-pointer pop-in"
-               onclick='openModal(${idx})'>
-            <img src="/results/${JOB_ID}/images/${displayFile(item)}" alt="${keypoint}" class="w-full h-full object-cover" loading="lazy">
-          </div>
+          <button type="button" class="figure-open block w-full aspect-video bg-gray-100 overflow-hidden cursor-pointer pop-in"
+               aria-label="${escapeHtml(String(item.group ?? idx) + (item.variant || ''))} を拡大　${keypoint}" onclick='openModal(${idx})'>
+            <img src="/results/${JOB_ID}/images/${displayFile(item)}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
+          </button>
           <div class="px-2 py-1.5 bg-white">
             <p class="text-[10px] text-gray-400 truncate">${section}</p>
             <p class="text-xs text-gray-800 truncate font-medium">${keypoint}</p>
@@ -626,6 +721,7 @@
       // 番号（候補は「箇所番号＋案」）・採用の☆・手直しの版数
       const number = `${String(item.group ?? idx).padStart(3, '0')}${item.variant || ''}`;
       const adopted = isAdopted(item);
+      const otherVersion = adopted && !adoptedSet.has(displayFile(item));
       const edits = filename ? editsFor(filename) : [];
       const active = edits.filter(e => ['queued', 'running'].includes(e.status));
       const running = active.length > 0;
@@ -633,19 +729,21 @@
       const typeLabel = shownRetype ? `${RETYPE_LABELS[shownRetype.target_type] || ''}（作り直し）`
         : (item.variant || item.render === 'map') && item.variant_label ? item.variant_label : '';
       const typeBadge = typeLabel
-        ? `<span class="absolute top-9 left-1.5 z-10 bg-white/90 text-gray-700 text-[10px] px-1.5 py-0.5 rounded">${escapeHtml(typeLabel)}</span>` : '';
+        ? `<span class="figure-kind" title="${escapeHtml(typeLabel)}">${escapeHtml(typeLabel)}</span>` : '';
       const retypeRow = status === 'ok' && filename && originalType(item) === 'map' ? retypeRowHtml(item) : '';
       const adoptBtn = status === 'ok' && filename
-        ? `<button type="button" title="採用する（もう一度押すと取り消し）" onclick="event.stopPropagation(); toggleCardAdopted(${idx})" class="absolute top-1 right-1 z-10 w-11 h-11 rounded-full ${adopted ? 'bg-amber-400 text-white' : 'bg-black/40 text-white hover:bg-amber-400'} text-base leading-[44px] text-center">${adopted ? '★' : '☆'}</button>` : '';
+        ? `<button type="button" aria-label="${escapeHtml(number)} の採用" aria-pressed="${adopted}" title="採用する（もう一度押すと取り消し）" onclick="event.stopPropagation(); toggleCardAdopted(${idx})" class="figure-star">${adopted ? '★' : '☆'}</button>` : '';
       const editBadge = edits.length
-        ? `<span class="absolute top-1.5 right-9 z-10 ${running ? 'bg-yellow-400' : 'bg-purple-600'} text-white text-[10px] px-1.5 py-0.5 rounded">${running ? (active.some(e => e.action === 'retype') ? '作り直し中' : '直し中') : '直し' + edits.filter(e => e.status === 'ok').length}</span>` : '';
+        ? `<span class="figure-version ${running ? 'bg-yellow-100 text-amber-900' : 'bg-purple-100 text-purple-900'}">${running ? (active.some(e => e.action === 'retype') ? '作り直し中' : '直し中') : '直し' + edits.filter(e => e.status === 'ok').length}</span>` : '';
       const needsRevision = revisionSet.has(filename);
       const revisionButton = status === 'ok' && filename
         ? `<button type="button" onclick="toggleRevision(${idx})" aria-pressed="${needsRevision}" ${revisionBusy ? 'disabled' : ''} title="この候補に要修正の印を付けます。手直しや採用のあとも、自分で解除するまで残ります。" class="w-full border-t px-2 py-2 text-xs disabled:opacity-50 ${needsRevision ? 'bg-orange-100 border-orange-200 text-orange-900 font-semibold' : 'bg-gray-50 border-gray-100 text-gray-600 hover:bg-orange-50'}">${needsRevision ? '要修正 ✓（解除）' : '要修正にする'}</button>` : '';
       return `
         <div id="card-${idx}" ${grouped ? '' : `data-selection-anchor="${idx}"`} class="grid-card relative rounded-lg overflow-hidden border ${adopted ? 'border-amber-400 ring-2 ring-amber-300' : 'border-gray-200'} bg-white" data-status="${status}" data-sig="${escapeHtml(cardSignature(item))}" data-excerpt="${excerpt}" data-section="${section}" data-keypoint="${keypoint}" data-filename="${filename || ''}">
-          <span class="absolute top-1.5 left-1.5 z-10 bg-black/60 text-white text-[10px] font-mono px-1.5 py-0.5 rounded">${number}</span>
-          ${adoptBtn}${editBadge}${typeBadge}
+          <div class="figure-bar">
+            <span class="figure-label">${escapeHtml(number)}</span>${typeBadge}${editBadge}
+            ${otherVersion ? '<span class="figure-version bg-amber-100 text-amber-900">別版を採用</span>' : ''}${adoptBtn}
+          </div>
           ${inner}
           ${retypeRow}
           ${revisionButton}
@@ -670,7 +768,7 @@
               <span class="text-[11px] text-gray-400 truncate">${escapeHtml(first.section || '')}</span>
             </div>
             <p class="text-xs text-gray-700 mb-2">${escapeHtml(first.excerpt || '')}</p>
-            <div class="grid grid-cols-2 md:grid-cols-3 gap-3">${list.map(item => renderItem(item, true)).join('')}</div>
+            <div class="figure-options grid grid-cols-2 md:grid-cols-3 gap-3" data-count="${list.length}">${list.map(item => renderItem(item, true)).join('')}</div>
           </div>`;
       }).join('');
     }
@@ -698,6 +796,7 @@
       const flagged = allItems.filter(i => revisionSet.has(i.filename)).length;
       document.getElementById('selectionCount').textContent = `表示 ${visibleGroups.length} / ${groups.length}箇所（${visibleSelectionItems.length}枚） · 全体の未選定 ${unselected}箇所 · 要修正 ${flagged}枚`;
       rebuildVisibleGrid(visibleSelectionItems);
+      updateReviewGuide();
       if (selectionRestorePending && allItems.length) {
         selectionRestorePending = false;
         const restore = () => restoreSelectionPosition(previousSelectionView);
@@ -770,28 +869,41 @@
       els.adoptHint.classList.toggle('hidden', availableImages === 0 || adoptedCount > 0);
     }
 
+    const figureGroup = item => String(item.group ?? item.index);
+    const readyFigure = item => item?.status === 'ok' && item.filename;
     function reviewGroups() {
+      // ZIPと全体の完了判定は全件。確認ボタンは一覧で選んだ章・状態の範囲に合わせる。
       const items = Object.values(knownItems);
-      const chosen = new Set(items.filter(isAdopted).map(i => i.group ?? i.index));
-      return {items, pending:items.filter(i => !chosen.has(i.group ?? i.index))};
+      const chosen = new Set(items.filter(isAdopted).map(figureGroup));
+      const visible = selectedGroups(items).flat().filter(readyFigure);
+      const next = visible.find(i => !chosen.has(figureGroup(i)));
+      const flagged = visible.find(i => revisionSet.has(i.filename));
+      const target = selectionView.status === 'revision' ? flagged :
+        next || flagged || visible.find(isAdopted) || visible[0];
+      const done = items.length > 0 && jobStatus === 'completed' &&
+        items.every(i => chosen.has(figureGroup(i)) && !revisionSet.has(i.filename));
+      return {target, next, flagged, done};
     }
     function updateReviewGuide() {
-      const {items, pending} = reviewGroups();
-      const next = pending.find(i => i.status === 'ok' && i.filename);
-      const flagged = items.some(i => revisionSet.has(i.filename));
+      const {target, next, flagged, done} = reviewGroups();
       const button = document.getElementById('reviewNextBtn');
-      button.disabled = !items.some(i => i.status === 'ok' && i.filename);
-      button.textContent = next ? '未採用の画像を確認 →' : flagged ? '要修正の画像を確認 →' : '採用した画像を見直す';
-      const done = items.length > 0 && !pending.length && !flagged && jobStatus === 'completed';
+      button.disabled = !target;
+      const local = document.getElementById('selectionStart');
+      local.classList.toggle('hidden', selectionView.status === 'all' && !selectionView.chapter);
+      local.disabled = !target;
+      button.textContent = !target ? '確認できる画像はありません' :
+        target === flagged && selectionView.status === 'revision' ? '要修正の画像を確認 →' :
+        next ? '未採用の画像を確認 →' : flagged ? '要修正の画像を確認 →' : '採用した画像を見直す';
       button.classList.toggle('opacity-60', done);
       els.adoptedBtn.style.background = done ? '#6b21a8' : '';
       els.adoptedBtn.style.color = done ? '#fff' : '';
-      document.getElementById('reviewGuide').textContent = next ? '画像を拡大して「この版を採用」。決めた画像だけを、ZIPで保存できます。' : flagged ? '要修正の印が残っています。内容を確認し、問題がなければ一覧で印を解除してください。' : done ? 'すべての箇所で採用を選びました。「採用画像を保存」で編集担当へ渡せます。' : '完成した画像から採用できます。未完成・失敗した箇所は一覧で確認してください。';
+      const filtered = selectionView.status !== 'all' || selectionView.chapter;
+      document.getElementById('reviewGuide').textContent = !target && filtered ? 'この条件で開ける画像がありません。図解グリッドで章や選定状況を変更できます。' :
+        filtered ? '表示中の範囲から確認します。採用画像の保存には、他の章の採用分も含みます。' : next ? '画像を拡大して「この版を採用」。決めた画像だけを、ZIPで保存できます。' : flagged ? '要修正の印が残っています。内容を確認し、問題がなければ一覧で印を解除してください。' : done ? 'すべての箇所で採用を選びました。「採用画像を保存」で編集担当へ渡せます。' : '完成した画像から採用できます。未完成・失敗した箇所は一覧で確認してください。';
     }
     function reviewNextUnadopted() {
-      const {items, pending} = reviewGroups();
-      const next = pending.find(i => i.status === 'ok' && i.filename) || items.find(i => i.status === 'ok' && revisionSet.has(i.filename)) || items.find(i => i.status === 'ok' && i.filename);
-      if (next) openModal(next.index);
+      const {target} = reviewGroups();
+      if (target) openModal(target.index);
     }
 
     // 採用した画像の種類の内訳と、採用が決まった箇所の数
@@ -1267,6 +1379,23 @@
       }
     }
 
+    function openFigureNumber() {
+      const input = document.getElementById('figure-number');
+      const match = input.value.normalize('NFKC').trim().match(/^(?:no\.?|#|図解?|第)?\s*(\d+)(?:\s*[-ー]?\s*([a-z]))?\s*(?:番)?$/i);
+      const group = match && Object.values(knownItems).filter(i => Number(figureGroup(i)) === Number(match[1]));
+      const variant = match?.[2]?.toLowerCase();
+      const choices = (group || []).filter(i => !variant || String(i.variant || '').toLowerCase() === variant);
+      const ready = choices.filter(readyFigure);
+      const target = ready.find(isAdopted) || ready[0];
+      if (!target) {
+        input.setCustomValidity(choices.length ? 'この番号の画像はまだ開けません。' : '図解グリッドにある番号を入力してください。例　3、003b');
+        input.reportValidity();
+        return;
+      }
+      input.value = '';
+      openModal(target.index);
+      if (!variant) showAdoptedVersion();
+    }
     function openModal(idx) {
       const item = knownItems[idx];
       const card = document.getElementById(`card-${idx}`);
@@ -1277,14 +1406,17 @@
         modalReturnFocus = document.activeElement;
         modalBodyOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
-        modalSequence = visibleSelectionItems.filter(i => i.filename && i.status === 'ok').map(i => i.index);
+        // 絞り込み外の番号はその箇所だけを開く。一覧の条件とスクロール位置は変えない。
+        const outside = item && !visibleSelectionItems.some(i => i.index === idx);
+        const scope = outside ? Object.values(knownItems).filter(i => figureGroup(i) === figureGroup(item)) : visibleSelectionItems;
+        modalSequence = scope.filter(readyFigure).map(i => i.index);
         if (!modalSequence.includes(idx)) modalSequence = [idx];
+        document.getElementById('modalScope').classList.toggle('hidden', !outside);
       }
       rememberSelectionPosition();
       modalState = { idx, source: filename, shown: (item && displayFile(item)) || filename, pending: null };
       const title = (item && (item.keypoint || (item.excerpt || '').substring(0, 30))) || `図 ${idx}`;
-      const prefix = item && item.variant
-        ? `No.${String(item.group ?? idx).padStart(3, '0')}${item.variant} ${item.variant_label || ''}　` : '';
+      const prefix = item ? `No.${figureGroup(item).padStart(3, '0')}${item.variant || ''} ${item.variant_label || ''}　` : '';
       document.getElementById('modalTitle').textContent = prefix + title;
       document.getElementById('modalSection').textContent = (item && item.section) || '';
       document.getElementById('modalExcerpt').textContent = (item && item.excerpt) || '';
@@ -1309,9 +1441,30 @@
       if (next !== undefined) openModal(next);
     }
 
+    // 拡大した時の表示範囲を一周する。未選定は別の箇所、要修正は印の付いた画像が対象。
+    function modalTargets() {
+      const current = knownItems[modalState.idx];
+      if (!current) return {};
+      const pos = modalSequence.indexOf(modalState.idx);
+      const rest = [...modalSequence.slice(pos + 1), ...modalSequence.slice(0, pos)]
+        .map(idx => knownItems[idx]).filter(readyFigure);
+      const chosen = new Set(Object.values(knownItems).filter(isAdopted).map(figureGroup));
+      return {
+        pending: rest.find(i => figureGroup(i) !== figureGroup(current) && !chosen.has(figureGroup(i))),
+        revision: rest.find(i => revisionSet.has(i.filename))
+      };
+    }
+    function seekModal(kind) {
+      if (!modalState || revisionBusy) return;
+      const next = modalTargets()[kind];
+      if (next) openModal(next.index);
+    }
     function renderModal() {
       if (!modalState) return;
       const source = modalState.source;
+      const targets = modalTargets();
+      document.getElementById('modalPending').disabled = revisionBusy || !targets.pending;
+      document.getElementById('modalFlagged').disabled = revisionBusy || !targets.revision;
       const position = modalSequence.indexOf(modalState.idx);
       document.getElementById('modalPrevious').disabled = position <= 0;
       document.getElementById('modalNext').disabled = position < 0 || position >= modalSequence.length - 1;
@@ -1331,6 +1484,7 @@
       if (!img.src.endsWith(url)) img.src = url;
       document.getElementById('modalDownload').href = url;
       const adopted = adoptedSet.has(shown);
+      document.getElementById('modalChosenVersion').classList.toggle('hidden', adopted || !adoptedVersion());
       const adoptBtn = document.getElementById('modalAdopt');
       adoptBtn.textContent = adopted ? '★ 採用中（押すと取り消し）' : '☆ この版を採用';
       adoptBtn.className = 'px-3 py-1.5 rounded-lg text-sm font-medium border ' +
@@ -1386,6 +1540,16 @@
         '<span class="text-[11px] text-gray-400">同じ抜粋から作り直します。図解（再生成）は配置や見せ方を変えた別案です。生成時と同じ画像モデルで1枚分の費用（地図は費用なし）。元の画像は残ります。</span>';
     }
 
+    function adoptedVersion() {
+      if (!modalState) return null;
+      const source = modalState.source;
+      return adoptedSet.has(source) ? source :
+        editsFor(source).find(edit => edit.status === 'ok' && adoptedSet.has(edit.output))?.output;
+    }
+    function showAdoptedVersion() {
+      const output = adoptedVersion();
+      if (output) showVersion(output);
+    }
     function showVersion(output) {
       if (!modalState) return;
       modalState.shown = output;
