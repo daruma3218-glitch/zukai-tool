@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -33,10 +34,10 @@ POLICY_VERSION = "2026-09-06-cli-only-v1"
 ROUTING_VERSION = "2026-09-07-editorial-v2"
 # 2026-12-08 社長「全体として共通システムは新しいモデルを呼び出して使えるようにしておいてほしい。エラーが起きないように」:
 # 系列ごとの最新。道具に書かれた古い名前はここへ置き換えて呼ぶ（resolve_route）。新しいモデルが出たらここだけ直す。
-# どれも 2026-12-08 にサブスクの CLI（Claude 2.1.302・Codex の ChatGPT 契約）で実際に答えが返るのを確認した。
+# 12/8 に各系列の応答を確認。Astra 6.3 は 12/13 に Codex CLI 0.177.4 の ChatGPT 契約で確認。
 LATEST_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
                         "fable": "claude-fable-5-2"}
-LATEST_CODEX_MODELS = {"astra": "gpt-6.2-astra", "sol": "gpt-6.2-sol", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
+LATEST_CODEX_MODELS = {"astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
 # Explicit stages only. A workload never overrides a caller's explicit model.
 WORKLOAD_PROFILES = {
     "classification": {"model": "haiku", "effort": "low"},
@@ -139,9 +140,33 @@ def _run(command, *, env, cwd=None, stdin="", timeout=60):
     return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+@functools.lru_cache(maxsize=1)
+def _registered_codex_cli(refresh_slot):
+    """Windows の定期処理でも、現在登録されている Store 版の CLI を探す。"""
+    powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        code, out, _ = _run([str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                             "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+                             "(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation"],
+                            env=clean_env(), timeout=8)
+        root = Path(out.strip())
+        if not code and root.is_absolute() and root.name.startswith("OpenAI.Codex_"):
+            return root / "app/resources/codex.exe"
+    except (OSError, CliFailure, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def cli_path(provider):
     if provider == "codex" and os.name == "nt":
-        # The desktop app updates its CLI independently of a stale global npm install.
+        # LocalAppData の古い 0.167 では Astra 6.3 が拒否される。常駐中の更新にも追従する。
+        slot = int(time.monotonic() // 300)
+        desktop = _registered_codex_cli(slot)
+        if desktop is not None and not desktop.is_file():
+            _registered_codex_cli.cache_clear()
+            desktop = _registered_codex_cli(slot)
+        if desktop is not None and desktop.is_file():
+            return str(desktop)
         bundled = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
         candidates = list(bundled.glob("*/codex.exe")) if bundled.is_dir() else []
         if candidates:
@@ -1187,9 +1212,10 @@ API_SWITCH_FILE = "api_switch.json"
 # 2026-12-08: Sonnet・Haiku も 5.5 に（Haiku 5.5 は Haiku 4.5 より安い・Sonnet 5.5 は Sonnet 5 と同じ料金）
 API_CLAUDE_MODELS = {name: LATEST_CLAUDE_MODELS[name] for name in ("opus", "sonnet", "haiku")}
 # GPT-5.6 系は API の料金表で Daybreak（cyber）枠の扱いのため、API では同じ段の GPT-6 を使う（2026-09-28 料金表）
-# 2026-12-08: CLI の最新（GPT-6.2・6.1）は API での提供と料金を確かめていないので、API では確かめ済みの GPT-6 に戻して呼ぶ
+# サブスクの CLI 更新は、明示的に API を選んだ道具のモデルを変更しない。
 API_OPENAI_MODELS = {"gpt-5.6-sol": "gpt-6-sol", "gpt-5.6-terra": "gpt-6-sol", "gpt-5.6-luna": "gpt-6-luna",
-                     "gpt-6.2-astra": "gpt-6-astra", "gpt-6.2-sol": "gpt-6-sol", "gpt-6.1-sol": "gpt-6-sol",
+                     "gpt-6.3-astra": "gpt-6-astra", "gpt-6.2-astra": "gpt-6-astra",
+                     "gpt-6.2-sol": "gpt-6-sol", "gpt-6.1-sol": "gpt-6-sol",
                      "gpt-6.1-terra": "gpt-6-sol"}
 API_ANTHROPIC_MAX_TOKENS = 64000
 API_PAUSE_TURNS = 5
