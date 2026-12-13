@@ -37,7 +37,7 @@ ROUTING_VERSION = "2026-09-07-editorial-v2"
 # 12/8 に各系列の応答を確認。Astra 6.3 は 12/13 に Codex CLI 0.177.4 の ChatGPT 契約で確認。
 LATEST_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
                         "fable": "claude-fable-5-2"}
-LATEST_CODEX_MODELS = {"astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
+LATEST_CODEX_MODELS = {"astra": "gpt-6.3-astra", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
 # Explicit stages only. A workload never overrides a caller's explicit model.
 WORKLOAD_PROFILES = {
     "classification": {"model": "haiku", "effort": "low"},
@@ -620,14 +620,20 @@ def _parse_codex(out):
     return texts[-1].strip(), {"usage":completed.get("usage",{}),"result":texts[-1],"is_error":False}
 
 
+def is_sol_model(model):
+    """Recognize retired Sol names, including old requests and dated model IDs."""
+    return bool(re.fullmatch(r"(?:gpt-(?:\d+(?:\.\d+)*-)?)?sol(?:-\d{4}-?\d{2}-?\d{2})?",
+                             str(model).strip(), re.IGNORECASE))
+
+
 def _model_for_codex(request):
     requested = request.get("model","")
-    if requested.startswith(("gpt-","o3","o4")):
+    if requested.startswith(("gpt-","o3","o4")) or is_sol_model(requested):
         return requested
     configured = os.environ.get("SUBSK_CODEX_MODEL", "")
     if not configured:
         tier = _model_tier(requested)
-        configured = {"low": LATEST_CODEX_MODELS["luna"], "medium": LATEST_CODEX_MODELS["sol"],
+        configured = {"low": LATEST_CODEX_MODELS["luna"], "medium": LATEST_CODEX_MODELS["astra"],
                       "high": LATEST_CODEX_MODELS["astra"]}.get(tier, "")
     if not configured:
         try:
@@ -675,7 +681,7 @@ _LEGACY_CLAUDE_UPGRADES = (
     (re.compile(r"^claude-(?:haiku-4(?:[-.@].*)?|3-(?:5-)?haiku.*)$"), "haiku"),
     (re.compile(r"^claude-fable-5(?:-1)?(?:-\d{8})?$"), "fable"),
 )
-_CODEX_MODEL_RE = re.compile(r"^gpt-(\d+(?:\.\d+)*)-(astra|sol|terra|luna)$")
+_CODEX_MODEL_RE = re.compile(r"^gpt-(\d+(?:\.\d+)*)-(astra|terra|luna)$")
 
 
 def _keeps_legacy_model(request):
@@ -700,8 +706,11 @@ def _version_tuple(text):
 
 def _upgrade_legacy_codex_model(model, request=None):
     """gpt-<版>-<系列> が系列の最新より古ければ最新へ（新しい版の指定はそのまま）。"""
+    # 12/13 社長指定。Sol は旧版維持指定を含めすべて Astra へ。推論量は元の依頼から取る。
+    if is_sol_model(model):
+        return LATEST_CODEX_MODELS["astra"]
     match = _CODEX_MODEL_RE.match(str(model).lower())
-    if not match or _keeps_legacy_model(request):
+    if not match or (match.group(2) != "astra" and _keeps_legacy_model(request)):
         return model
     latest = LATEST_CODEX_MODELS[match.group(2)]
     newest = _CODEX_MODEL_RE.match(latest).group(1)
@@ -709,12 +718,13 @@ def _upgrade_legacy_codex_model(model, request=None):
 
 
 def _model_unavailable_fallback(provider, model):
-    """モデルが見つからない・使えない時の代わり。Claude は系列の別名（CLI が最新に解決）、Codex は設定の既定。"""
+    """Claude は系列の別名、Codex は Astra。CLI の既定に任せて Sol に戻ることを防ぐ。"""
     if provider == "claude":
         lowered = str(model).lower()
         alias = "haiku" if "haiku" in lowered else "sonnet" if "sonnet" in lowered else "opus"
         return alias if alias != lowered else None
-    return "" if model else None
+    astra = LATEST_CODEX_MODELS["astra"]
+    return astra if model and model != astra else None
 
 
 def resolve_route(request, provider):
@@ -727,10 +737,8 @@ def resolve_route(request, provider):
     fallback = request.get("fallback_model") if request.get("primary") != provider else None
     override = request.get("_model_override_" + provider)  # モデルが使えなかった時の代わり（run_local_request が付ける）
     if provider == "codex":
-        model = str(fallback or _model_for_codex({**request, "model": requested}))
+        model = str(override or fallback or _model_for_codex({**request, "model": requested}))
         model = _upgrade_legacy_codex_model(model, request)
-        if override is not None:
-            model = str(override)
         effort = request.get("codex_effort") or request.get("effort") or profile.get("effort") or _model_tier(requested) or "high"
         allowed = {"low", "medium", "high", "xhigh", "max"}
     elif provider == "claude":
@@ -891,7 +899,7 @@ def run_local_request(request, cancel_check=None):
                 _record(request,outcome="retry_failed",**item)
                 if reason=="model_unavailable":
                     # 2026-12-08: 指定のモデルが使えない（提供終了・名前の誤り）。同じモデルで繰り返さず、Claude は系列の別名
-                    # （CLI が最新に解決）、Codex は設定の既定のモデルに替えて続ける（社長「エラーが起きないように」）
+                    # （CLI が最新に解決）、Codex は Astra。Astra 自体の失敗は許可された経路だけで続ける。
                     key="_model_override_"+provider
                     substitute=None if key in request else _model_unavailable_fallback(provider,routes[provider]["model"])
                     if substitute is None:
@@ -1211,12 +1219,10 @@ def _gateway_generate(request, cancel_check=None):
 API_SWITCH_FILE = "api_switch.json"
 # 2026-12-08: Sonnet・Haiku も 5.5 に（Haiku 5.5 は Haiku 4.5 より安い・Sonnet 5.5 は Sonnet 5 と同じ料金）
 API_CLAUDE_MODELS = {name: LATEST_CLAUDE_MODELS[name] for name in ("opus", "sonnet", "haiku")}
-# GPT-5.6 系は API の料金表で Daybreak（cyber）枠の扱いのため、API では同じ段の GPT-6 を使う（2026-09-28 料金表）
-# サブスクの CLI 更新は、明示的に API を選んだ道具のモデルを変更しない。
-API_OPENAI_MODELS = {"gpt-5.6-sol": "gpt-6-sol", "gpt-5.6-terra": "gpt-6-sol", "gpt-5.6-luna": "gpt-6-luna",
-                     "gpt-6.3-astra": "gpt-6-astra", "gpt-6.2-astra": "gpt-6-astra",
-                     "gpt-6.2-sol": "gpt-6-sol", "gpt-6.1-sol": "gpt-6-sol",
-                     "gpt-6.1-terra": "gpt-6-sol"}
+# 旧 API 用の置き換え表。以前 Sol を使っていた Terra の代替先も Astra にそろえる。
+# 明示的に API を選んだ場合にも旧 Sol 代替は使わない。スイッチは引き続き既定オフ。
+API_OPENAI_MODELS = {"gpt-5.6-luna": "gpt-6-luna", "gpt-5.6-terra": LATEST_CODEX_MODELS["astra"],
+                     "gpt-6.1-terra": LATEST_CODEX_MODELS["astra"]}
 API_ANTHROPIC_MAX_TOKENS = 64000
 API_PAUSE_TURNS = 5
 
@@ -1319,7 +1325,7 @@ def _api_claude(request, route, key):
 
 def _api_openai(request, route, key):
     import openai
-    model = API_OPENAI_MODELS.get(route["model"], route["model"] or "gpt-6-sol")
+    model = API_OPENAI_MODELS.get(route["model"], route["model"] or LATEST_CODEX_MODELS["astra"])
     content = [{"type": "input_text", "text": _api_prompt(request)}]
     for index, attachment in enumerate(request.get("attachments", [])):
         data_url = "data:" + attachment["media_type"] + ";base64," + attachment["data"]
@@ -1419,7 +1425,7 @@ def generate(system,query,*,model=None,primary=None,use_search=False,timeout=900
         raise ValueError("Unknown subscription workload: " + workload)
     model=model or WORKLOAD_PROFILES.get(workload, {}).get("model", "sonnet")
     request={"id":uuid.uuid4().hex,"job_id":job_id or JOB_ID.get(),"system":flatten(system),"query":flatten(query),
-             "model":model,"primary":primary or ("codex" if str(model).startswith(("gpt-","o3","o4")) else "claude"),
+             "model":model,"primary":primary or ("codex" if str(model).startswith(("gpt-","o3","o4")) or is_sol_model(model) else "claude"),
              "use_search":bool(use_search),"timeout":max(30,int(timeout or 900)),"tool":tool,"label":label,
              "channel":channel,"card":clean_card(card or CARD.get()),"attachments":attachments or [],"effort":effort,"max_tokens":max_tokens,
              "protocol_tools":protocol_tools or [], "workload":workload, "fallback_model":fallback_model,
