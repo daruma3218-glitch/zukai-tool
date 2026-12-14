@@ -13,6 +13,7 @@
 """
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -540,8 +541,15 @@ def adopted_zip(job_dir: Path, items: list, title: str, start: int = 1) -> tuple
         writer.writerows(rows)
         zf.writestr("採用一覧.csv", "﻿" + buffer.getvalue(), compress_type=zipfile.ZIP_DEFLATED)
         span = f"（番号 {numbers[0]}〜{numbers[-1]}）" if count else ""
-        zf.writestr("README.txt", f"{title}\n採用した画像 {count} 枚{span}。番号は箇所の番号です（採用の無い箇所は番号が空き、"
-                    f"同じ箇所の2枚目以降は a・b を付けています）。対応表は 採用一覧.csv。\n",
+        # Private archive matching needs only a job-specific fingerprint, never the card URL.
+        try:
+            card = _read(job_dir / "request.json", {}).get("card", "")
+        except (OSError, ValueError, AttributeError, EditError):
+            card = ""
+        if isinstance(card, str) and re.fullmatch(r"[a-zA-Z0-9]{8}", card):
+            ref = hashlib.sha256(f"zukai-v1/{job_dir.name}/{card}".encode()).hexdigest()[:32]
+            zf.comment = ("z1:" + ref).encode("ascii")
+        zf.writestr("README.txt", f"{title}\n採用した画像 {count} 枚{span}。未採用は欠番、同じ箇所は a・b で区別します。採用一覧.csv 参照。\n",
                     compress_type=zipfile.ZIP_DEFLATED)
     archive.seek(0)
     return archive, count

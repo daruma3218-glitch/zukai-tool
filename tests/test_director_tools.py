@@ -322,6 +322,15 @@ def test_adopted_zip_contains_only_adopted_with_table(client, tmp_path):
     assert rows[0][:3] == ["番号", "ファイル名", "元のファイル名"]
     assert rows[1][:7] == ["1", "001_第1章.png", "diagram_001_b__e1.png", "1", "b", "イメージ画像", "左右反転"]
     res.close()
+    import hashlib
+    utils.save_json(root / "request.json", {"card": "AbCdEf12"})
+    res = client.get("/download-adopted/20260924_120000")
+    with zipfile.ZipFile(io.BytesIO(res.data)) as z:
+        assert z.namelist() == names
+        digest = hashlib.sha256(b"zukai-v1/20260924_120000/AbCdEf12").hexdigest()[:32]
+        assert z.comment == ("z1:" + digest).encode("ascii")
+        assert b"AbCdEf12" not in res.data
+    res.close()
 
 
 def test_adopted_zip_numbers_in_manuscript_order_from_the_start_number(client, tmp_path):
