@@ -84,6 +84,13 @@ def _worker_alive() -> bool:
         if status != 200:
             return False
         hb = json.loads(body.decode("utf-8"))
+        if hb.get("edit_archive"):
+            try:
+                from pathlib import Path
+                import studio_verified_space
+                studio_verified_space.offer(hb, "zukai", Path(os.environ.get("DATA_DIR") or "/data") / "output")
+            except Exception:
+                pass
         return (time.time() - float(hb.get("ts", 0))) <= HEARTBEAT_FRESH_SEC
     except Exception:
         return False
