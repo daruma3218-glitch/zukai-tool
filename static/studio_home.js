@@ -5,13 +5,18 @@
   const rows = [...document.querySelectorAll('[data-history-job]')];
   const buttons = [...document.querySelectorAll('[data-history-filter]')];
   const clear = document.getElementById('history-clear');
-  const storageKey = 'zukai.home.history.v1';
+  const inMaterials = location.pathname.startsWith('/materials/diagram');
+  const storageKey = inMaterials ? 'zukai.material.history.v1' : 'zukai.home.history.v1';
   let filter = 'all';
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey) || '{}');
     if (typeof saved.query === 'string') search.value = saved.query.slice(0, 300);
     if (['all','working','completed','attention'].includes(saved.filter)) filter = saved.filter;
   } catch (_) { /* Optional view state; the production records are unchanged. */ }
+  if (inMaterials) {
+    const card = new URLSearchParams(location.search).get('card');
+    if (card && /^[A-Za-z0-9]{8}$/.test(card)) { search.value = card; filter = 'all'; }
+  }
   function render() {
     const terms = search.value.normalize('NFKC').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
     let count = 0;

@@ -49,9 +49,10 @@
 
   </style>
 {% include '_studio_icons.html' %}
+{% if material_mode %}{% include '_material_frame.html' %}{% endif %}
 </head>
 <body class="bg-gradient-to-br from-purple-50 via-white to-pink-50 min-h-screen">
-  <a class="studio-skip-link" href="#studio-input">原稿入力へ移動</a>
+  {% if not history_only %}<a class="studio-skip-link" href="#studio-input">原稿入力へ移動</a>{% endif %}
 
   <!-- Navbar -->
   <nav class="bg-white/80 backdrop-blur border-b border-gray-200 sticky top-0 z-50">
@@ -68,14 +69,20 @@
     </div>
   </nav>
 
-  <div class="max-w-6xl mx-auto px-6 py-8">
+  <div class="max-w-6xl mx-auto px-6 py-8"{% if history_only %} id="diagram-archive"{% endif %}>
     <nav class="workspace-switcher" aria-label="作業へのショートカット"><a href="#studio-input" aria-current="page"><span aria-hidden="true">＋</span> 新しくつくる</a><a href="#studio-history"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2"/></svg> 保存した制作を探す <span class="history-total">{{ past_jobs|length }}</span></a></nav>
     <div class="grid grid-cols-1 lg:grid-cols-5 gap-8">
 
+      {% if not history_only %}
       <!-- Main Form -->
       <div class="lg:col-span-3" id="studio-input" tabindex="-1">
+        {% if material_mode %}
+        <h1 class="text-2xl font-bold text-gray-900 mb-2">原稿から図解をまとめて作る</h1>
+        <p class="text-sm text-gray-600 mb-4">図にしたい箇所数と候補の出し方を選びます。位置関係を伝える場面には、実際の地図データを使えます。</p>
+        {% else %}
         <h1 class="text-3xl font-bold text-gray-900 mb-2">原稿から、図解をつくる</h1>
         <p class="text-sm text-gray-500 mb-6">原稿を入れると、図解・イメージ画像・地図の候補が並びます。</p>
+        {% endif %}
 
         {% if not has_openai and not has_gemini %}
         <div class="mb-5 p-4 bg-amber-50 border border-amber-200 rounded-xl">
@@ -98,13 +105,16 @@
         </div>
         {% endif %}
 
+        {% if not material_mode %}
         <section class="mb-6 p-4 rounded-2xl border border-purple-200 bg-purple-50" aria-label="制作の流れ">
           <div class="input-cue"><img src="/static/brand/zukai-build-v1.png" width="72" height="72" alt=""><div><strong>まずは、完成原稿を入れる</strong><span>貼り付けでも、ファイルでも。</span></div><a href="#manuscriptText" class="input-cue-link">入力へ ↓</a></div>
           <ol class="grid grid-cols-3 gap-2 text-xs sm:text-sm text-gray-700" style="list-style:none;padding:0">
           <li aria-current="step" class="font-bold text-purple-800"><span class="block text-xl mb-1">①</span>原稿を入れる</li><li><span class="block text-xl mb-1">②</span>画像を確認・採用</li><li><span class="block text-xl mb-1">③</span>採用画像を保存</li></ol>
 
         </section>
+        {% endif %}
         <form id="uploadForm" enctype="multipart/form-data" class="space-y-6">
+          {% if material_mode %}<input type="hidden" name="studio_mode" value="diagram">{% endif %}
           <div id="restoreJobNotice" class="hidden p-3 rounded-xl bg-purple-50 text-purple-800 text-sm">
             <p id="restoreJobMessage" role="status"></p>
             <div id="restoreJobActions" class="hidden recovery-actions">
@@ -379,6 +389,7 @@
             <p><span class="font-semibold">いつもと違う設定です：</span><span id="settingsNoticeText"></span></p>
             <p class="mt-0.5 flex flex-wrap items-center gap-x-3"><span id="settingsNoticeOrigin" class="text-amber-800"></span><button type="button" id="settingsReset" class="font-semibold text-purple-700 hover:underline">いつもの設定に戻す</button></p>
           </div>
+          {% if material_mode %}<p class="diagram-cost" id="diagram-cost">画像AIを使った生成は従量課金です。生成ボタンを押すまで開始しません。</p>{% endif %}
           <p id="generation-readiness" role="status" aria-live="polite" class="text-sm text-gray-600 mb-2">原稿を100文字以上入れると生成できます。</p>
           <div id="errorBox" role="alert" class="hidden p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 mb-2"></div>
           <button
@@ -393,24 +404,30 @@
         </form>
       </div>
 
+      {% endif %}
       <!-- Sidebar: 過去ジョブ -->
       <div class="lg:col-span-2" id="studio-history" tabindex="-1">
         <div class="history-panel bg-white rounded-xl border border-gray-200 p-5 sticky top-20">
           <h2 class="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
             <svg class="w-4 h-4 text-purple-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            保存した制作
+            {% if history_only %}過去の図解を開いて編集{% else %}保存した制作{% endif %}
           </h2>
           {% if past_jobs %}
-            <p class="history-intro">最近の{{ past_jobs|length }}件から、続きを開けます。</p>
+            {% if history_only %}
+            <p class="history-intro">図解スタジオと同じ案件を開きます。採用・要修正・手直しは両方の画面に反映されます。</p>
+            {% if retention_notice %}<p class="diagram-cost">{{ retention_notice }}</p>{% endif %}
+            {% else %}
+            <p class="history-intro">最近の{{ past_jobs|length }}件から、続きを開けます。{% if material_mode %}<a href="/materials/diagram/history">すべての図解を検索 →</a>{% endif %}</p>
+            {% endif %}
             <label class="history-search-label" for="history-search">タイトル・制作IDで検索</label><div class="history-search-wrap"><input type="search" id="history-search" placeholder="探したい言葉を入力" autocomplete="off" aria-describedby="history-search-help"><button id="history-clear" type="button" hidden>解除</button></div>
-            <p id="history-search-help" class="history-help">複数の言葉はスペースで区切って検索。</p>
+            <p id="history-search-help" class="history-help">{% if material_mode %}TrelloのカードIDでも探せます。{% endif %}複数の言葉はスペースで区切って検索。</p>
             <div class="history-filters" role="group" aria-label="制作の状態"><button type="button" data-history-filter="all" aria-pressed="true">すべて</button><button type="button" data-history-filter="working" aria-pressed="false">生成中</button><button type="button" data-history-filter="completed" aria-pressed="false">生成済み</button><button type="button" data-history-filter="attention" aria-pressed="false">要確認</button></div>
             <p id="history-count" class="history-help" role="status" aria-live="polite"></p>
             <div class="history-list space-y-2 max-h-[600px] overflow-y-auto">
               {% for job in past_jobs %}
                 {% set incomplete = job.status == 'completed' and job.succeeded < job.target %}
                 {% set bucket = 'attention' if incomplete or job.status in ['error','interrupted','cancelled','unknown'] else ('working' if job.status in ['running','queued','cancelling'] else 'completed') %}
-                <a href="/progress/{{ job.id }}" class="history-job block p-3 rounded-lg border border-gray-100 hover:border-purple-200 hover:bg-purple-50 transition" data-history-job data-search="{{ job.title or job.id }} {{ job.id }}" data-bucket="{{ bucket }}">
+                <a href="{{ url_for('material_progress' if material_mode else 'progress_page', job_id=job.id) }}" class="history-job block p-3 rounded-lg border border-gray-100 hover:border-purple-200 hover:bg-purple-50 transition" data-history-job data-search="{{ job.title or job.id }} {{ job.id }} {{ job.card }}" data-bucket="{{ bucket }}">
                   <div class="flex items-start justify-between gap-2">
                     <div class="flex-1 min-w-0">
                       <p class="history-job-title text-xs font-medium text-gray-900">{{ job.title or job.id }}</p>
@@ -438,7 +455,7 @@
             </div>
             <div class="history-empty" id="history-empty" hidden><strong>一致する制作はありません</strong><p>言葉を短くするか、条件を解除してください。</p><button type="button" id="history-reset">すべての制作に戻す</button></div>
           {% else %}
-            <div class="history-empty"><strong>最初の図解をつくりましょう</strong><p>原稿を入れて生成すると、ここからいつでも続きを開けます。</p><a href="#manuscriptText">原稿を入れる →</a></div>
+            <div class="history-empty"><strong>最初の図解をつくりましょう</strong><p>原稿を入れて生成すると、ここからいつでも続きを開けます。</p><a href="{% if history_only %}/materials/diagram{% endif %}#manuscriptText">原稿を入れる →</a></div>
           {% endif %}
         </div>
       </div>
@@ -446,7 +463,8 @@
     </div>
   </div>
 
-  <script src="{{ url_for('static', filename='studio_home.js', v='20261110') }}"></script>
+  <script src="{{ url_for('static', filename='studio_home.js', v='20261215') }}"></script>
+  {% if not history_only %}
   <script>
     const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
@@ -549,9 +567,20 @@
       const el = document.querySelector(`input[name="${name}"]:checked`);
       return el ? el.value : '';
     }
+    const inMaterials = !!form.elements.namedItem('studio_mode');
     function updateEstimate() {
       const n = parseInt(targetCount.value) || 0;
       const mode = checkedValue('candidate_mode');
+      if (inMaterials) {
+        const maps = form.elements.namedItem('map_mode').value === 'data'
+          ? '実データの地図は画像代なし' : '地図にも画像AIの料金がかかります';
+        const total = mode === 'pair' ? '約' + (n * 2) + '枚（地図は1案）'
+          : mode === 'mixed' ? '約' + (n * 2) + '〜' + (n * 3) + '枚' : '約' + n + '枚';
+        planEstimate.textContent = n + '箇所で' + total + '。' + maps + '。';
+        document.getElementById('diagram-cost').textContent = planEstimate.textContent +
+          ' 画像AIの生成は従量課金です。ボタンを押すと開始します。';
+        return;
+      }
       const text = mode === 'pair' ? `${n}箇所 × 2案 ＝ 画像 約${n * 2}枚（地図は1枚・画像代なし）`
         : mode === 'mixed' ? `${n}箇所 × 2〜3案 ＝ 画像 約${n * 2}〜${n * 3}枚（地図は画像代なし）`
         : `${n}箇所 ＝ 画像 約${n}枚`;
@@ -560,6 +589,7 @@
 
     // スライダー
     targetCount.addEventListener('input', () => { countLabel.textContent = targetCount.value; updateEstimate(); });
+    form.elements.namedItem('map_mode').addEventListener('change', updateEstimate);
     concurrency.addEventListener('input', () => { concurrencyLabel.textContent = concurrency.value; });
     document.querySelectorAll('input[name="candidate_mode"]').forEach(r => r.addEventListener('change', updateEstimate));
 
@@ -600,7 +630,7 @@
     concurrency.addEventListener('input', updateAdvancedSummary);
 
     // 前回の設定を覚える（このブラウザだけ。使えない環境では何もしない）
-    const SETTINGS_KEY = 'zukai.settings.v1';
+    const SETTINGS_KEY = inMaterials ? 'zukai.material.settings.v1' : 'zukai.settings.v1';
     const INSTRUCTIONS_KEY = 'zukai.lastInstructions.v1';
     const userInstructions = document.getElementById('userInstructions');
     const restoreInstructions = document.getElementById('restoreInstructions');
@@ -614,6 +644,9 @@
       let saved = {};
       try { saved = JSON.parse(readStore(SETTINGS_KEY) || '{}') || {}; } catch (e) { saved = {}; }
       if (override) saved = override;
+      // Each fresh materials job starts at one proposal and data maps.
+      // Explicitly restoring an interrupted job keeps its original choices.
+      else if (inMaterials) saved = STANDARD_SETTINGS;
       ['provider', 'candidate_mode', 'openai_quality'].forEach(name => {
         const el = saved[name] && document.querySelector(`input[name="${name}"][value="${saved[name]}"]`);
         if (el) el.checked = true;
@@ -783,7 +816,7 @@
           submitText.textContent = '図解を一気に生成する';
           return;
         }
-        window.location.href = data.redirect;
+        window.location.href = inMaterials ? '/materials/diagram/jobs/' + encodeURIComponent(data.job_id) : data.redirect;
       } catch (err) {
         errorBox.textContent = '通信エラー: ' + err.message;
         errorBox.classList.remove('hidden');
@@ -792,5 +825,6 @@
       }
     });
   </script>
+  {% endif %}
 </body>
 </html>

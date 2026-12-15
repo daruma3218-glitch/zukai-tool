@@ -139,20 +139,21 @@
     }
   </style>
 {% include '_studio_icons.html' %}
+{% if material_mode %}{% include '_material_frame.html' %}{% endif %}
 </head>
 <body class="bg-gray-50 min-h-screen">
 
   <!-- Navbar -->
   <nav id="studioHeader" class="bg-white/90 backdrop-blur border-b border-gray-200 sticky top-0 z-50">
     <div class="max-w-7xl mx-auto px-6 min-h-14 py-2 flex flex-wrap gap-2 items-center justify-between">
-      <a href="/" class="flex items-center gap-2.5">
+      <a href="{{ '/materials/diagram/history' if material_mode else '/' }}" class="flex items-center gap-2.5">
         <img src="/static/brand/favicon.svg?v=20261016" width="32" height="32" alt="" class="shrink-0">
         <span class="font-bold text-gray-900 text-base">図解スタジオ</span>
       </a>
       <div class="flex flex-wrap items-center gap-3">
         {% include '_hub_link.html' %}
         <span class="text-xs text-gray-400 font-mono">{{ job_id }}</span>
-        <a href="/" class="text-xs text-purple-600 hover:underline">+ 新規ジョブ</a>
+        <a href="{{ '/materials/diagram' if material_mode else '/' }}" class="text-xs text-purple-600 hover:underline">+ 新規ジョブ</a>
       </div>
     </div>
   </nav>
@@ -178,7 +179,7 @@
       <div class="mb-4 flex flex-wrap items-center gap-3">
         <button id="cancelBtn" type="button" onclick="showCancelConfirmation()" class="hidden px-4 py-2 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">ジョブ全体を中止</button>
         <button id="retryMissingBtn" type="button" onclick="showRetryConfirmation()" class="hidden px-4 py-2 rounded-xl bg-purple-700 text-white hover:bg-purple-800 disabled:opacity-50 text-sm font-medium">未生成分だけ再生成</button>
-        <a id="restartBtn" href="/?retry={{ job_id }}" class="hidden px-4 py-2 rounded-xl border border-purple-300 text-purple-700 hover:bg-purple-50 text-sm font-medium">設定を直して作り直す</a>
+        <a id="restartBtn" href="{{ '/materials/diagram' if material_mode else '/' }}?retry={{ job_id }}" class="hidden px-4 py-2 rounded-xl border border-purple-300 text-purple-700 hover:bg-purple-50 text-sm font-medium">設定を直して作り直す</a>
       </div>
       <p id="retryReason" class="hidden mb-4 text-sm text-gray-600"></p>
       <p id="retryError" class="hidden mb-4 text-sm text-red-700" role="alert"></p>
@@ -258,7 +259,7 @@
         <div class="w-full p-4 rounded-xl border border-blue-200 bg-blue-50 text-sm text-gray-800">
           {% if photo_mode == "full" %}
           <strong>実写風の帯なし表示中</strong>
-          <a class="inline-block underline font-bold text-blue-800 ml-2 py-2" href="/progress/{{ job_id }}">元の表示に戻す</a>
+          <a class="inline-block underline font-bold text-blue-800 ml-2 py-2" href="{{ url_for('material_progress' if material_mode else 'progress_page', job_id=job_id) }}">元の表示に戻す</a>
           {% else %}
           <a class="inline-block underline font-bold text-blue-800 py-2" href="?photo=full">実写風の左右の帯を取って表示・保存</a>
           {% endif %}
@@ -275,7 +276,7 @@
         <a id="adoptedBtn" href="" class="hidden inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-purple-300 text-purple-800 font-bold rounded-xl hover:bg-purple-50 transition min-h-[52px]">
           ★ <span id="adoptedLabel">採用分だけZIP</span>
         </a>
-        <a href="/" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
+        <a href="{{ '/materials/diagram' if material_mode else '/' }}" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
           + 新しいジョブを作成
         </a>
       </div>
@@ -1198,6 +1199,23 @@
       }
     }
 
+    function editError(message) {
+      if (window === window.top) { alert(message); return; }
+      // Browsers may suppress alert() in an embedded editor.
+      const dialog = document.createElement('dialog');
+      dialog.className = 'rounded-xl max-w-sm p-5 shadow-lg';
+      const notice = document.createElement('p');
+      notice.textContent = message;
+      const button = document.createElement('button');
+      button.className = 'mt-4 rounded bg-purple-700 text-white py-2 px-4';
+      button.textContent = '閉じる';
+      button.onclick = () => dialog.close();
+      dialog.append(notice, button);
+      dialog.onclose = () => dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     async function toggleCardAdopted(idx) {
       const item = knownItems[idx];
       if (!item || !item.filename) return;
@@ -1210,7 +1228,7 @@
           await setAdopted(displayFile(item), true, item.group ?? item.index);
         }
       } catch (e) {
-        alert(e.message);
+        editError(e.message);
       }
     }
 
@@ -1248,7 +1266,7 @@
 
     // ===== 完了通知（別タブ・他作業中でもデスクトップ通知を出す） =====
     let _notified = false;
-    if ("Notification" in window && Notification.permission === "default") {
+    if (window === window.top && "Notification" in window && Notification.permission === "default") {
       Notification.requestPermission();  // 初回だけ許可を確認
     }
     function notifyCompleted(state) {
@@ -1621,7 +1639,7 @@
       try {
         await setAdopted(modalState.shown, !adoptedSet.has(modalState.shown), item.group ?? item.index);
       } catch (e) {
-        alert(e.message);
+        editError(e.message);
       }
     }
 
@@ -1629,7 +1647,7 @@
       if (!modalState) return;
       const instruction = action === 'instruct' ? document.getElementById('instructText').value.trim() : '';
       if (action === 'instruct' && !instruction) {
-        alert('直してほしい内容を入力してください');
+        editError('直してほしい内容を入力してください');
         return;
       }
       const status = document.getElementById('editStatus');
@@ -1654,7 +1672,7 @@
         if (modalState && modalState.source === requestedSource) {
           status.textContent = e.message;
           status.className = 'text-xs mt-1 text-red-600';
-        } else { alert(e.message); }
+        } else { editError(e.message); }
       }
     }
 

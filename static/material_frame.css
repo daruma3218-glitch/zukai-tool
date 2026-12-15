@@ -1,0 +1,24 @@
+/* Only the outer, authenticated studio supplies the main navigation. */
+.in-materials body>nav:first-of-type,.in-materials .workspace-switcher,#diagram-archive .workspace-switcher{display:none!important}
+.in-materials body{background:#f6f8f6;color:#16352e}
+.in-materials body>div.max-w-6xl,.in-materials body>div.max-w-7xl{padding-top:20px}
+.in-materials #studio-input>h1{font-size:clamp(1.2rem,3vw,1.55rem);color:#13453d}
+.in-materials #submitBtn{background:#086457}
+.in-materials #planEstimate{color:#075e4c;font-weight:700;font-size:.9rem}
+.diagram-cost{padding:12px;background:#fff7e7;border-radius:12px;color:#784117;font-size:.9rem;margin:12px 0;line-height:1.6}
+#diagram-archive{max-width:1100px;margin:0 auto}
+#diagram-archive #studio-history{grid-column:1/-1;min-width:0}
+#diagram-archive .history-panel{position:static;max-height:none}
+#diagram-archive .history-panel h2{font-size:1.28rem;color:#15473f}
+#diagram-archive .history-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr));gap:12px;max-height:none;overflow:visible}
+#diagram-archive .history-job{margin:0;min-width:0;padding:14px}
+#diagram-archive .history-job[hidden]{display:none}
+#diagram-archive .history-job-title{overflow-wrap:anywhere;font-size:.93rem}
+#diagram-archive .history-job-id{overflow-wrap:anywhere}
+.in-materials .history-intro a{font-weight:bold;color:#075e4c}
+@media(max-width:600px){
+.in-materials body>div.max-w-6xl,.in-materials body>div.max-w-7xl{padding:12px}
+.in-materials #studio-input,.in-materials #studio-history{min-width:0}
+.in-materials #jobTitle{white-space:normal;overflow-wrap:anywhere;font-size:1rem}
+#diagram-archive .history-panel{padding:14px}
+}

@@ -265,6 +265,11 @@ def start_retention_once():
 
 @app.after_request
 def prevent_stale_progress(response):
+    if request.path.startswith("/materials/diagram"):
+        # The editor stays on its own origin, including every API request.
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://sozai.apprendre.jp"
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "same-origin"
     if request.path.startswith(("/api/", "/progress/")) or request.path == "/version":
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -635,15 +640,20 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
 
 
 # ====== ルート ======
+@app.route("/materials/diagram/history", endpoint="material_history")
+@app.route("/materials/diagram", endpoint="material_new")
 @app.route("/")
 @login_required
 def index():
+    material_mode = request.endpoint in {"material_new", "material_history"}
+    history_only = request.endpoint == "material_history"
+    card = subscription_runtime.clean_card(request.args.get("card", ""))
     # 過去ジョブ一覧
     past_jobs = []
     last_run = None  # 直近の完了ジョブの実績（作成画面の所要時間の目安に使う）
     if OUTPUT_DIR.exists():
         for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
-            if not d.is_dir():
+            if not d.is_dir() or job_directory(OUTPUT_DIR, d.name) is None:
                 continue
             manifest = load_json(d / "manifest.json", {})
             job_state = load_json(d / "job.json", {})
@@ -653,8 +663,16 @@ def index():
                 job_state = {}
             if not manifest and not job_state:
                 continue
+            # Only a public card ID is needed to find existing work. Do not
+            # send manuscripts, prompts or authentication data to the host.
+            job_card = ""
+            if material_mode:
+                settings = load_json(d / "request.json", {})
+                if isinstance(settings, dict):
+                    job_card = subscription_runtime.clean_card(settings.get("card"))
             past_jobs.append({
                 "id": d.name,
+                "card": job_card,
                 "title": manifest.get("title", job_state.get("title", d.name)),
                 "status": job_state.get("status", "unknown"),
                 "succeeded": manifest.get("succeeded", job_state.get("succeeded", 0)),
@@ -669,10 +687,11 @@ def index():
                             "minutes": max(1, round(seconds / 60))}
     resp = make_response(render_template(
         "upload.html",
-        hub_card=subscription_runtime.clean_card(request.args.get("card", "")),
+        hub_card=card,
+        material_mode=material_mode, history_only=history_only,
         openai_image_models=[{"id": m, "label": l} for m, l in OPENAI_IMAGE_MODEL_CHOICES],
         default_openai_model=resolve_openai_image_model(),
-        past_jobs=past_jobs[:30],
+        past_jobs=past_jobs if history_only else past_jobs[:30],
         last_run=last_run,
         image_task_limit=IMAGE_TASK_LIMIT,
         has_anthropic=bool(os.environ.get("ANTHROPIC_API_KEY")),
@@ -739,6 +758,9 @@ def start_job():
     if candidate_mode not in CANDIDATE_MODES:
         candidate_mode = "single"
     map_mode = request.form.get("map_mode", "data")
+    if (request.form.get("studio_mode") == "diagram" and map_mode == "data"
+            and not map_renderer.enabled()):
+        return jsonify(error="地図データを利用できないため、生成を開始していません。時間をおいてお試しください。"), 409
     if map_mode not in MAP_MODES or not map_renderer.enabled():
         map_mode = "ai" if not map_renderer.enabled() else "data"
 
@@ -794,16 +816,20 @@ def start_job():
     return jsonify({"job_id": job_id, "redirect": f"/progress/{job_id}"})
 
 
+@app.route("/materials/diagram/jobs/<job_id>", endpoint="material_progress")
 @app.route("/progress/<job_id>")
 @login_required
 def progress_page(job_id):
     root = _job_dir_for(job_id)
+    material_mode = request.endpoint == "material_progress"
     if not root:
+        if material_mode:
+            return render_template("material_missing.html"), 404
         return "ジョブが見つかりません", 404
     token = session.setdefault("cancel_csrf", secrets.token_hex(32))
     legacy = photo_frame.legacy_photos(load_json(root / "manifest.json", {}))
     mode = "full" if legacy and request.args.get("photo") == "full" else "original"
-    return render_template("progress.html", job_id=job_id, cancel_csrf=token,
+    return render_template("progress.html", job_id=job_id, cancel_csrf=token, material_mode=material_mode,
                            legacy_photos=bool(legacy), photo_mode=mode)
 
 
