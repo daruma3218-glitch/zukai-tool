@@ -31,6 +31,7 @@ from PIL import Image
 from job_control import JobCancelled, check_cancel, wait_or_cancel
 from image_resources import IMAGE_TASK_LIMIT, limited_image_task, edit_pixels, release_unused_memory
 from safe_images import open_image
+from photo_frame import frame_box
 
 
 # ===== モデル設定 =====
@@ -90,6 +91,7 @@ MAX_RETRIES = 3
 
 # 出力アスペクト比（16:9 に統一）
 TARGET_RATIO = 16 / 9
+PHOTO_SIZE = "1536x864"
 
 
 def _detect_background_color(img: "Image.Image") -> tuple:
@@ -129,22 +131,18 @@ def _save_png(image: "Image.Image", output_path: Path) -> None:
             temp_path.unlink(missing_ok=True)
 
 
-def _save_as_16_9(image_bytes: bytes, output_path: Path) -> None:
-    """画像バイト列を 16:9 で保存する（レターボックス方式）。
-
-    クロップせず画像全体を 16:9 フレーム内に収め、端が切れないようにする。
-    余白は四隅から検出した背景色で埋めるので、図解の上下左右が欠けない。
-
-    - 既に 16:9 ならそのまま保存
-    - 横長すぎ（例 OpenAI 3:2）→ 上下に余白を足す
-    - 縦長すぎ → 左右に余白を足す
-    """
+def _save_as_16_9(image_bytes: bytes, output_path: Path, full_photo: bool = False) -> None:
+    """実写風は中央の16:9を使う。ほかはラベル等が欠けないよう従来どおり余白で合わせる。"""
     # Close native pixel buffers immediately, including on save failures.
     with BytesIO(image_bytes) as buffer, closing(open_image(buffer)) as source:
         converted = source.convert("RGB") if source.mode not in ("RGB", "RGBA") else None
         img = converted if converted is not None else source
         try:
             w, h = img.size
+            if full_photo and w * 9 != h * 16:
+                with closing(img.crop(frame_box(w, h))) as photo:
+                    _save_png(photo, output_path)
+                return
             current = w / h if h else 1.0
             if abs(current - TARGET_RATIO) < 0.01:
                 _save_png(img, output_path)
@@ -254,14 +252,21 @@ def _build_full_prompt(
             "- DO NOT add any title text or heading.\n"
         )
 
-    common = (
-        "OTHER REQUIREMENTS:\n"
-        "- 16:9 landscape aspect ratio for video presentation (WIDE, not square, not tall).\n"
+    composition = (
+        "- COMPOSITION: Fill the entire 16:9 frame edge to edge with one continuous photograph. "
+        "Extend the actual scenery to all four edges. No side bars, letterboxing, frames or blank margins.\n"
+        "  Keep faces, hands and key objects within the central 80% of the picture.\n"
+    ) if prompt_type == "realphoto" else (
         "- COMPOSITION (CRITICAL): The ENTIRE subject/diagram/figure MUST be fully visible inside the frame.\n"
         "  Keep a generous safe margin (at least 10% padding) around all edges, especially top and bottom.\n"
         "  Do NOT let any part of the figure, text, icon, or chart touch or extend beyond the edges.\n"
         "  Zoom out / use a wider view so nothing is cropped or cut off.\n"
         "- Center the main content with comfortable empty space around it.\n"
+    )
+    common = (
+        "OTHER REQUIREMENTS:\n"
+        "- 16:9 landscape aspect ratio for video presentation (WIDE, not square, not tall).\n"
+        f"{composition}"
         "- Simple, clear, professional. Avoid clutter.\n"
     )
     return f"{style}\n{text_policy}{common}\nContent to visualize:\n{user_prompt}"
@@ -275,6 +280,7 @@ def _sync_generate_image_gemini(
     output_path: Path,
     model_name: str = DEFAULT_GEMINI_MODEL,
     cancel_check=None,
+    full_photo: bool = False,
 ) -> tuple:
     """1 枚の画像を同期生成（Gemini）"""
     last_error = ""
@@ -286,6 +292,7 @@ def _sync_generate_image_gemini(
                 contents=full_prompt,
                 config=types.GenerateContentConfig(
                     response_modalities=["TEXT", "IMAGE"],
+                    image_config=types.ImageConfig(aspect_ratio="16:9") if full_photo else None,
                 ),
             )
 
@@ -303,7 +310,7 @@ def _sync_generate_image_gemini(
                     img_data = inline.data
                     if isinstance(img_data, str):
                         img_data = base64.b64decode(img_data)
-                    _save_as_16_9(img_data, output_path)
+                    _save_as_16_9(img_data, output_path, full_photo)
                     return True, ""
 
             last_error = "no image in response"
@@ -335,9 +342,10 @@ def _sync_generate_image_openai(
     full_prompt: str,
     output_path: Path,
     model_name: str = DEFAULT_OPENAI_MODEL,
-    size: str = "1536x1024",  # 3:2 横長（16:9 に最も近い）
+    size: str = "1536x1024",
     quality: str = "medium",  # low / medium / high
     cancel_check=None,
+    full_photo: bool = False,
 ) -> tuple:
     """1 枚の画像を同期生成（OpenAI gpt-image-2）"""
     last_error = ""
@@ -363,13 +371,13 @@ def _sync_generate_image_openai(
 
             if b64:
                 img_data = base64.b64decode(b64)
-                _save_as_16_9(img_data, output_path)
+                _save_as_16_9(img_data, output_path, full_photo)
                 return True, ""
             elif url:
                 # URL なら fetch
                 import urllib.request
                 with urllib.request.urlopen(url, timeout=60) as r:
-                    _save_as_16_9(r.read(), output_path)
+                    _save_as_16_9(r.read(), output_path, full_photo)
                 return True, ""
             else:
                 last_error = "neither b64_json nor url in response"
@@ -387,6 +395,11 @@ def _sync_generate_image_openai(
                 return False, f"model not available: {model_name} ({err[:80]})"
             if "401" in err or "invalid api key" in err_lower:
                 return False, f"invalid OpenAI API key: {err[:80]}"
+            # サイズを拒否された時だけ、同じモデルの従来サイズで再試行。画像処理枠は取り直さない。
+            if (full_photo and size == PHOTO_SIZE and "size" in err_lower
+                    and any(s in err_lower for s in ("invalid", "unsupported", "not supported", "must be"))):
+                size = "1536x1024"
+                continue
             wait_or_cancel(3 + 2 * attempt, cancel_check)
 
     return False, last_error or "max retries exceeded"
@@ -549,19 +562,21 @@ class ParallelImageGenerator:
         self._failed = 0
         self._total = 0
 
-    def _dispatch_sync_generate(self, full_prompt: str, output_path: Path) -> tuple:
+    def _dispatch_sync_generate(self, full_prompt: str, output_path: Path, *, full_photo=False) -> tuple:
         """provider に応じた同期生成関数を呼び分ける"""
         if self.provider == PROVIDER_NANOBANANA:
             return _sync_generate_image_gemini(
-                self.gemini_client, full_prompt, output_path, self.gemini_model, self.cancel_check
+                self.gemini_client, full_prompt, output_path, self.gemini_model, self.cancel_check,
+                full_photo=full_photo,
             )
         else:  # gpt-image
             return _sync_generate_image_openai(
                 self.openai_client, full_prompt, output_path,
                 model_name=self.openai_model,
-                size=self.openai_size,
+                size=PHOTO_SIZE if full_photo else self.openai_size,
                 quality=self.openai_quality,
                 cancel_check=self.cancel_check,
+                full_photo=full_photo,
             )
 
     async def _generate_one(
@@ -626,12 +641,11 @@ class ParallelImageGenerator:
                 else:
                     full_prompt = _build_full_prompt(prompt_text, prompt_type, allowed_terms=allowed_terms,
                                                      no_text=no_text)
-                    success, error = await loop.run_in_executor(
-                        None,
-                        self._dispatch_sync_generate,
-                        full_prompt,
-                        output_path,
-                    )
+                    dispatch = self._dispatch_sync_generate
+                    if prompt_type == "realphoto":
+                        dispatch = functools.partial(dispatch, full_photo=True)
+                        extra["photo_frame"] = "full"
+                    success, error = await loop.run_in_executor(None, dispatch, full_prompt, output_path)
             except JobCancelled:
                 result = dict(prompt_entry, status="cancelled", success=False, filename=None, error="")
                 self.progress_callback(result)

@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import threading
 import zipfile
+from io import BytesIO
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +42,7 @@ import cloudflare_access
 import director_routes
 import image_edit
 import map_renderer
+import photo_frame
 import retention
 import resource_diagnostics
 import retry_missing
@@ -161,6 +163,7 @@ def version():
         "image_review_enabled": False,
         "pipeline_phases": 3,
         "partial_download_enabled": True,
+        "realphoto_frame": {"aspect": "16:9", "legacy_export": True},
         "memory_safety": {"version": 3, "image_task_limit": IMAGE_TASK_LIMIT,
                           "scope": "process", "explicit_image_close": True,
                           "terminal_cache_release": True, "resource_logging": True,
@@ -792,10 +795,14 @@ def start_job():
 @app.route("/progress/<job_id>")
 @login_required
 def progress_page(job_id):
-    if not _job_dir_for(job_id):
+    root = _job_dir_for(job_id)
+    if not root:
         return "ジョブが見つかりません", 404
     token = session.setdefault("cancel_csrf", secrets.token_hex(32))
-    return render_template("progress.html", job_id=job_id, cancel_csrf=token)
+    legacy = photo_frame.legacy_photos(load_json(root / "manifest.json", {}))
+    mode = "full" if legacy and request.args.get("photo") == "full" else "original"
+    return render_template("progress.html", job_id=job_id, cancel_csrf=token,
+                           legacy_photos=bool(legacy), photo_mode=mode)
 
 
 @app.route("/api/cancel/<job_id>", methods=["POST"])
@@ -980,6 +987,11 @@ def serve_results(job_id, filename):
     path = contained_path(result_dir, filename) if result_dir else None
     if path is None or not path.is_file():
         return "結果が見つかりません", 404
+    if request.args.get("photo") == "full" and filename == f"images/{path.name}" and not path.is_symlink():
+        if path.name in photo_frame.legacy_photos(load_json(result_dir / "manifest.json", {})):
+            data = photo_frame.legacy_png(path)
+            if data is not None:
+                return send_file(BytesIO(data), mimetype="image/png", download_name=path.name)
     return send_from_directory(str(result_dir), filename)
 
 
@@ -995,6 +1007,7 @@ def download_zip(job_id):
         return "ダウンロードできる画像はまだありません。生成が終わるまでお待ちください。", 409
 
     manifest = load_json(result_dir / "manifest.json", {})
+    photos = photo_frame.legacy_photos(manifest) if request.args.get("photo") == "full" else set()
     if not manifest:
         snapshot = _image_snapshot(result_dir, images)
         manifest = {
@@ -1011,7 +1024,7 @@ def download_zip(job_id):
     try:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as zf:
             for img in images:
-                zf.write(img, f"images/{img.name}")
+                photo_frame.write_image(zf, img, f"images/{img.name}", photos)
             zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2),
                         compress_type=zipfile.ZIP_DEFLATED)
             ms_path = contained_path(result_dir, "manuscript.txt")
@@ -1020,8 +1033,9 @@ def download_zip(job_id):
 
         size = archive.tell()
         archive.seek(0)
+        suffix = "_実写風16x9" if photos else ""
         response = send_file(archive, mimetype="application/zip", as_attachment=True,
-                             download_name=f"{safe_title}_{job_id}.zip")
+                             download_name=f"{safe_title}_{job_id}{suffix}.zip")
         response.content_length = size
         response.headers["Cache-Control"] = "no-store"
         response.call_on_close(archive.close)

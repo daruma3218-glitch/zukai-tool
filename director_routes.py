@@ -11,6 +11,7 @@ from pathlib import Path
 from flask import jsonify, request, send_file, session
 
 import image_edit
+import photo_frame
 from utils import load_json
 from safe_paths import job_directory
 
@@ -97,15 +98,17 @@ def register(app, login_required, output_dir_getter, items_getter):
             start = min(max(int(request.args.get("start", "1")), 1), 99999)
         except ValueError:
             start = 1
-        archive, count = image_edit.adopted_zip(job_dir, items_getter(job_dir), title, start=start)
+        photos = photo_frame.legacy_photos(manifest) if request.args.get("photo") == "full" else set()
+        archive, count = image_edit.adopted_zip(job_dir, items_getter(job_dir), title, start=start, photos=photos)
         if not count:
             archive.close()
             return "採用した画像がまだありません。画像の「採用」を押してから取り出してください。", 409
         safe_title = "".join(c for c in title if c not in r'\/:*?"<>|').strip()[:50] or job_id
         size = archive.seek(0, 2)
         archive.seek(0)
+        suffix = "_実写風16x9" if photos else ""
         response = send_file(archive, mimetype="application/zip", as_attachment=True,
-                             download_name=f"{safe_title}_{job_id}_採用{count}枚.zip")
+                             download_name=f"{safe_title}_{job_id}_採用{count}枚{suffix}.zip")
         response.content_length = size
         response.headers["Cache-Control"] = "no-store"
         response.call_on_close(archive.close)

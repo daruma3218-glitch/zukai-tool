@@ -34,6 +34,7 @@ import generator
 import resource_diagnostics
 import retention
 import retype
+import photo_frame
 import type_feedback
 from safe_images import open_image
 
@@ -493,7 +494,7 @@ def _place_numbers(items: list, start: int) -> list:
     return numbers
 
 
-def adopted_zip(job_dir: Path, items: list, title: str, start: int = 1) -> tuple:
+def adopted_zip(job_dir: Path, items: list, title: str, start: int = 1, *, photos=()) -> tuple:
     """採用した画像だけの ZIP（一時ファイル）と中身の枚数。
 
     原稿の順に並べ、ディレクターの表の番号に合わせて start から番号を振った名前にする
@@ -527,7 +528,7 @@ def adopted_zip(job_dir: Path, items: list, title: str, start: int = 1) -> tuple
             number = digits.zfill(width) + str(raw_number)[len(digits):]
             label = _short_label(item)
             name = f"{number}_{label}{path.suffix}" if label else f"{number}{path.suffix}"
-            zf.write(path, name)
+            photo_frame.write_image(zf, path, name, photos)
             edit = edits.get(filename, {})
             # 別の種類で作り直した版は、作り直した後の種類を書く（元が地図でも「図解」など）
             kind = retype.LABELS.get(edit.get("target_type"), "") if edit.get("action") == "retype" else ""

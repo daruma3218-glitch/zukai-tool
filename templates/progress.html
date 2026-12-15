@@ -254,6 +254,17 @@
 
       <!-- 1枚でも保存できたら利用できるアクション -->
       <div id="actions" class="hidden mt-5 flex flex-wrap gap-3">
+        {% if legacy_photos %}
+        <div class="w-full p-4 rounded-xl border border-blue-200 bg-blue-50 text-sm text-gray-800">
+          {% if photo_mode == "full" %}
+          <strong>実写風の帯なし表示中</strong>
+          <a class="inline-block underline font-bold text-blue-800 ml-2 py-2" href="/progress/{{ job_id }}">元の表示に戻す</a>
+          {% else %}
+          <a class="inline-block underline font-bold text-blue-800 py-2" href="?photo=full">実写風の左右の帯を取って表示・保存</a>
+          {% endif %}
+          <p>旧形式の左右の帯がある写真だけ、上下を約8%ずつ切って16:9にします。単体保存・採用分ZIP・全候補ZIPに反映します。原本・手直し版・採用状態は変わりません。再生成は不要です。</p>
+        </div>
+        {% endif %}
         <div class="studio-action-guide w-full p-4 rounded-xl border border-purple-200 bg-purple-50"><p class="studio-action-kicker">次はこのボタン</p><p id="reviewGuide" class="text-sm text-gray-800" role="status"></p></div>
         <button id="reviewNextBtn" type="button" class="px-5 py-3 rounded-xl bg-purple-700 text-white font-bold" style="min-height:58px" onclick="reviewNextUnadopted()">画像を確認して採用 →</button>
         <details class="order-last w-full"><summary class="text-sm text-gray-600 cursor-pointer py-3">全候補をまとめて保存したい場合</summary><a id="downloadBtn" href="" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
@@ -403,6 +414,10 @@
 
   <script>
     const JOB_ID = "{{ job_id }}";
+    const fullPhoto = "{{ photo_mode }}" === "full";
+    function imageUrl(filename) {
+      return `/results/${JOB_ID}/images/${filename}${fullPhoto ? '?photo=full' : ''}`;
+    }
     let logsSince = 0;
     let stopped = false;
     let jobStatus = 'running';
@@ -680,7 +695,7 @@
         inner = `
           <button type="button" class="figure-open block w-full aspect-video bg-gray-100 overflow-hidden cursor-pointer pop-in"
                aria-label="${escapeHtml(String(item.group ?? idx) + (item.variant || ''))} を拡大　${keypoint}" onclick='openModal(${idx})'>
-            <img src="/results/${JOB_ID}/images/${displayFile(item)}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
+            <img src="${imageUrl(displayFile(item))}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
           </button>
           <div class="px-2 py-1.5 bg-white">
             <p class="text-[10px] text-gray-400 truncate">${section}</p>
@@ -854,14 +869,14 @@
 
     function updateDownload() {
       els.actions.classList.toggle('hidden', availableImages === 0);
-      els.downloadBtn.href = `/download/${JOB_ID}`;
+      els.downloadBtn.href = `/download/${JOB_ID}${fullPhoto ? '?photo=full' : ''}`;
       els.downloadLabel.textContent = jobStatus === 'completed'
         ? `全候補を保存（${availableImages}枚・未採用も含む）`
         : `完成済み ${availableImages}枚をZIPでダウンロード`;
       const adoptedCount = adoptedSet.size;
       els.adoptedBtn.classList.toggle('hidden', adoptedCount === 0);
       const start = Math.min(Math.max(parseInt(els.adoptStart.value, 10) || 1, 1), 99999);
-      els.adoptedBtn.href = `/download-adopted/${JOB_ID}?start=${start}`;
+      els.adoptedBtn.href = `/download-adopted/${JOB_ID}?start=${start}${fullPhoto ? '&photo=full' : ''}`;
       els.adoptedLabel.textContent = `採用画像を保存（${adoptedCount}枚・ZIP）`;
       updateReviewGuide();
       els.adoptTools.classList.toggle('hidden', adoptedCount === 0);
@@ -1479,7 +1494,7 @@
       const shownEdit = edits.find(e => e.output === modalState.shown);
       if (shownEdit && shownEdit.status !== 'ok') modalState.shown = source;
       const shown = modalState.shown;
-      const url = `/results/${JOB_ID}/images/${shown}`;
+      const url = imageUrl(shown);
       const img = document.getElementById('modalImg');
       if (!img.src.endsWith(url)) img.src = url;
       document.getElementById('modalDownload').href = url;
@@ -1505,7 +1520,7 @@
         if (['failed', 'interrupted'].includes(v.status)) {
           return `<div class="flex-shrink-0 w-32 h-20 rounded-lg bg-red-50 border border-red-300 p-1 text-[10px] text-red-700 overflow-hidden" title="${escapeHtml(v.error || '')}">${escapeHtml(v.label)}：${v.status === 'interrupted' ? '中断' : '失敗'}<br>${escapeHtml((v.error || '').substring(0, 60))}</div>`;
         }
-        return `<button type="button" onclick="showVersion('${v.output}')" class="flex-shrink-0 w-32 rounded-lg overflow-hidden border-2 ${active ? 'border-purple-500' : 'border-transparent'}"><img src="/results/${JOB_ID}/images/${v.output}" class="w-32 h-[4.5rem] object-cover" loading="lazy"><span class="block text-[10px] text-gray-600 py-0.5">${star}${escapeHtml(v.label)}</span></button>`;
+        return `<button type="button" onclick="showVersion('${v.output}')" class="flex-shrink-0 w-32 rounded-lg overflow-hidden border-2 ${active ? 'border-purple-500' : 'border-transparent'}"><img src="${imageUrl(v.output)}" class="w-32 h-[4.5rem] object-cover" loading="lazy"><span class="block text-[10px] text-gray-600 py-0.5">${star}${escapeHtml(v.label)}</span></button>`;
       }).join('');
       const running = edits.filter(e => e.status === 'running').length;
       const queued = edits.filter(e => e.status === 'queued').length;

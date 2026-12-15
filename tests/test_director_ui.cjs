@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const html = fs.readFileSync(path.join(__dirname, '../templates/progress.html'), 'utf8');
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1].replace('    tick();', '');
 
-function page(itemsPayload, status = 'completed', statusPayload = null) {
+function page(itemsPayload, status = 'completed', statusPayload = null, photoMode = 'original') {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) {
@@ -31,7 +31,7 @@ function page(itemsPayload, status = 'completed', statusPayload = null) {
       ? itemsPayload
       : (statusPayload || { status, succeeded: 2, phase: 3, percent: 100 }) }),
   });
-  vm.runInContext(source, context);
+  vm.runInContext(source.replace('{{ photo_mode }}', photoMode), context);
   return { element, run: command => vm.runInContext(command, context) };
 }
 
@@ -85,6 +85,20 @@ test('採用した画像があると「採用画像を保存」を枚数つき�
   assert.match(p.element('adoptedLabel').textContent, /採用画像を保存（1枚・ZIP）/);
   assert.match(p.element('adoptedBtn').href, /^\/download-adopted\//);
   assert.match(p.element('imgGrid').innerHTML, /★/);
+});
+
+test('帯なし表示を選ぶと一覧・拡大・単体保存・採用分と全候補のZIPが同じ画角を使う', async () => {
+  const p = page(candidates, 'completed', null, 'full');
+  p.element('adoptStart').value = '12';
+  await p.run('pollItems()');
+  assert.match(p.element('imgGrid').innerHTML, /diagram_001_a\.png\?photo=full/);
+  assert.match(p.element('downloadBtn').href, /\?photo=full$/);
+  assert.match(p.element('adoptedBtn').href, /\?start=12&photo=full$/);
+  p.element('modalImg').src = '';
+  p.run("modalState = {idx: 1, source: 'diagram_001_a.png', shown: 'diagram_001_a.png'}; renderModal()");
+  assert.match(p.element('modalImg').src, /diagram_001_a\.png\?photo=full$/);
+  assert.equal(p.element('modalDownload').href, p.element('modalImg').src);
+  assert.match(p.element('versionStrip').innerHTML, /diagram_001_a\.png\?photo=full/);
 });
 
 test('手直し中の画像に印を出し、削除予定日を知らせる', async () => {
