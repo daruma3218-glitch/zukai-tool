@@ -24,6 +24,24 @@ _slots = threading.BoundedSemaphore(IMAGE_TASK_LIMIT)
 # Keep the two remote requests, but read/decode only one large edit response at
 # a time. An unread streaming response does not retain a full base64 body.
 _edit_pixels = threading.BoundedSemaphore(1)
+_preview = threading.BoundedSemaphore(1)
+
+
+@contextmanager
+def preview_slot():
+    """Serialize list thumbnails. Never wait behind an in-flight generation request."""
+    if not _preview.acquire(timeout=0.45):
+        yield False
+        return
+    try:
+        available = _slots.acquire(blocking=False)
+        try:
+            yield available
+        finally:
+            if available:
+                _slots.release()
+    finally:
+        _preview.release()
 
 
 def release_unused_memory():

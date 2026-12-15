@@ -38,6 +38,7 @@ from job_control import Cancellation, JobCancelled
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
                        OPENAI_IMAGE_MODEL_CHOICES, DEFAULT_GEMINI_MODEL, resolve_openai_image_model, resolve_edit_model)
 from prompter import CANDIDATE_MODES, MAP_MODES
+import card_preview
 import cloudflare_access
 import director_routes
 import image_edit
@@ -163,6 +164,7 @@ def version():
         "image_review_enabled": False,
         "pipeline_phases": 3,
         "partial_download_enabled": True,
+        "grid_preview_max_side": card_preview.MAX_SIDE,
         "realphoto_frame": {"aspect": "16:9", "legacy_export": True},
         "memory_safety": {"version": 3, "image_task_limit": IMAGE_TASK_LIMIT,
                           "scope": "process", "explicit_image_close": True,
@@ -987,8 +989,18 @@ def serve_results(job_id, filename):
     path = contained_path(result_dir, filename) if result_dir else None
     if path is None or not path.is_file():
         return "結果が見つかりません", 404
-    if request.args.get("photo") == "full" and filename == f"images/{path.name}" and not path.is_symlink():
-        if path.name in photo_frame.legacy_photos(load_json(result_dir / "manifest.json", {})):
+    if filename == f"images/{path.name}" and not path.is_symlink():
+        strip_bands = (request.args.get("photo") == "full" and
+                       path.name in photo_frame.legacy_photos(load_json(result_dir / "manifest.json", {})))
+        if request.args.get("preview") == "card" and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            preview = card_preview.get(path, strip_bands)
+            if preview is not None:
+                response = make_response(preview)
+                response.mimetype = "image/webp"
+                response.headers["Cache-Control"] = "private, no-cache"
+                response.add_etag()
+                return response.make_conditional(request)
+        if strip_bands:
             data = photo_frame.legacy_png(path)
             if data is not None:
                 return send_file(BytesIO(data), mimetype="image/png", download_name=path.name)

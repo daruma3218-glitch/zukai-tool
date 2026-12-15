@@ -100,7 +100,7 @@ def test_legacy_view_single_and_both_zips_match_without_replacing_originals(clie
     with Image.new("RGB", (1820, 1024), "#d6dbe0") as im:
         im.paste("white", (142, 0, 1678, 1024))
         im.paste("red", (142, 80, 1678, 944))
-        im.save(folder / photo)
+        im.save(folder / photo, compress_level=0)
     original = (folder / photo).read_bytes()
     for name in (art, edit):
         (folder / name).write_bytes(original)
@@ -116,6 +116,12 @@ def test_legacy_view_single_and_both_zips_match_without_replacing_originals(clie
     for name in (art, edit):
         assert client.get(url + name + "?photo=full").data == original
     result = client.get(url + photo + "?photo=full").data
+    preview = client.get(url + photo + "?photo=full&preview=card")
+    assert preview.mimetype == "image/webp"
+    with Image.open(BytesIO(preview.data)) as shown:
+        assert shown.size == (640, 360)
+        assert shown.getpixel((0, 0))[0] > 245
+    assert client.get(url + photo + "?preview=card").data != preview.data
     with Image.open(BytesIO(result)) as im:
         assert im.size == (1536, 864) and im.getcolors() == [(1536 * 864, (255, 0, 0))]
     for suffix, data in [("", original), ("?photo=full", result)]:

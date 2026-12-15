@@ -76,6 +76,8 @@ test('候補は同じ抜粋の案を横に並べ、案の番号と種類を出�
   assert.match(grid.innerHTML, /001a/);
   assert.match(grid.innerHTML, /001b/);
   assert.match(grid.innerHTML, /地図/);
+  assert.match(grid.innerHTML, /diagram_001_a\.png\?preview=card/);
+  assert.doesNotMatch(p.run("imageUrl('diagram_001_a.png')"), /preview/);
 });
 
 test('採用した画像があると「採用画像を保存」を枚数つきで出す', async () => {
@@ -91,7 +93,7 @@ test('帯なし表示を選ぶと一覧・拡大・単体保存・採用分と�
   const p = page(candidates, 'completed', null, 'full');
   p.element('adoptStart').value = '12';
   await p.run('pollItems()');
-  assert.match(p.element('imgGrid').innerHTML, /diagram_001_a\.png\?photo=full/);
+  assert.match(p.element('imgGrid').innerHTML, /diagram_001_a\.png\?photo=full&preview=card/);
   assert.match(p.element('downloadBtn').href, /\?photo=full$/);
   assert.match(p.element('adoptedBtn').href, /\?start=12&photo=full$/);
   p.element('modalImg').src = '';

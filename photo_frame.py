@@ -41,21 +41,29 @@ def legacy_png(path):
 
 def _strip_bands(path):
     with closing(open_image(path)) as image:
-        if image.format != "PNG" or image.mode != "RGB" or image.size != (1820, 1024):
+        photo = legacy_crop(image)
+        if photo is None:
             return None
-        color = image.getpixel((0, 0))
-        for x in (0, 1678):
-            with closing(image.crop((x, 0, x + 142, 1024))) as band:
-                if band.getcolors(maxcolors=1) != [(142 * 1024, color)]:
-                    return None
-        # 一様な背景や、幅が違う帯を誤って切らない。
-        for x in (142, 1677):
-            with closing(image.crop((x, 0, x + 1, 1024))) as edge:
-                if edge.getcolors(maxcolors=1) is not None:
-                    return None
-        with closing(image.crop((142, 80, 1678, 944))) as photo, BytesIO() as data:
+        with closing(photo), BytesIO() as data:
             photo.save(data, "PNG", compress_level=1)
             return data.getvalue()
+
+
+def legacy_crop(image):
+    """一覧と原寸で同じ帯を判定する。戻り値の画像は呼び出し元で閉じる。"""
+    if image.format != "PNG" or image.mode != "RGB" or image.size != (1820, 1024):
+        return None
+    color = image.getpixel((0, 0))
+    for x in (0, 1678):
+        with closing(image.crop((x, 0, x + 142, 1024))) as band:
+            if band.getcolors(maxcolors=1) != [(142 * 1024, color)]:
+                return None
+    # 一様な背景や、幅が違う帯を誤って切らない。
+    for x in (142, 1677):
+        with closing(image.crop((x, 0, x + 1, 1024))) as edge:
+            if edge.getcolors(maxcolors=1) is not None:
+                return None
+    return image.crop((142, 80, 1678, 944))
 
 
 def write_image(archive, path, name, photos):

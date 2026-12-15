@@ -418,6 +418,9 @@
     function imageUrl(filename) {
       return `/results/${JOB_ID}/images/${filename}${fullPhoto ? '?photo=full' : ''}`;
     }
+    function cardUrl(filename) {
+      return imageUrl(filename) + (fullPhoto ? '&' : '?') + 'preview=card';
+    }
     let logsSince = 0;
     let stopped = false;
     let jobStatus = 'running';
@@ -695,7 +698,7 @@
         inner = `
           <button type="button" class="figure-open block w-full aspect-video bg-gray-100 overflow-hidden cursor-pointer pop-in"
                aria-label="${escapeHtml(String(item.group ?? idx) + (item.variant || ''))} を拡大　${keypoint}" onclick='openModal(${idx})'>
-            <img src="${imageUrl(displayFile(item))}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
+            <img src="${cardUrl(displayFile(item))}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
           </button>
           <div class="px-2 py-1.5 bg-white">
             <p class="text-[10px] text-gray-400 truncate">${section}</p>
