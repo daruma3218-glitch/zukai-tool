@@ -30,7 +30,7 @@ _preview = threading.BoundedSemaphore(1)
 @contextmanager
 def preview_slot():
     """Serialize list thumbnails. Never wait behind an in-flight generation request."""
-    if not _preview.acquire(timeout=0.45):
+    if not _preview.acquire(timeout=2.0):
         yield False
         return
     try:

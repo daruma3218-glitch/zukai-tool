@@ -421,6 +421,46 @@
     function cardUrl(filename) {
       return imageUrl(filename) + (fullPhoto ? '&' : '?') + 'preview=card';
     }
+    // Limit bursts on the half-CPU server. Enlarging a card never waits on this queue.
+    const waitingCards = new Set();
+    let loadingCards = 0;
+    const cardObserver = typeof IntersectionObserver === 'undefined' ? null :
+      new IntersectionObserver(entries => {
+        for (const {target, isIntersecting} of entries) {
+          if (isIntersecting && target.dataset.preview) waitingCards.add(target);
+          else waitingCards.delete(target);
+        }
+        loadVisibleCards();
+      }, {rootMargin: '320px 0px'});
+
+    function loadVisibleCards() {
+      for (const img of waitingCards) {
+        if (loadingCards >= 2) break;
+        waitingCards.delete(img);
+        if (!img.isConnected || !img.dataset.preview) continue;
+        cardObserver.unobserve(img);
+        loadingCards++;
+        const done = () => {
+          if (!img.onload) return;
+          img.onload = img.onerror = null;
+          clearTimeout(timer);
+          loadingCards--;
+          loadVisibleCards();
+        };
+        // A replaced grid can detach the element before a load event arrives.
+        const timer = setTimeout(done, 15000);
+        img.onload = img.onerror = done;
+        img.src = img.dataset.preview;
+        delete img.dataset.preview;
+      }
+    }
+
+    function observeCards(grid) {
+      if (!cardObserver) return;
+      cardObserver.disconnect();
+      waitingCards.clear();
+      for (const img of grid.querySelectorAll('img[data-preview]')) cardObserver.observe(img);
+    }
     let logsSince = 0;
     let stopped = false;
     let jobStatus = 'running';
@@ -698,7 +738,7 @@
         inner = `
           <button type="button" class="figure-open block w-full aspect-video bg-gray-100 overflow-hidden cursor-pointer pop-in"
                aria-label="${escapeHtml(String(item.group ?? idx) + (item.variant || ''))} を拡大　${keypoint}" onclick='openModal(${idx})'>
-            <img src="${cardUrl(displayFile(item))}" alt="${keypoint}" class="w-full h-full object-contain" loading="lazy">
+            <img ${cardObserver ? 'data-preview' : 'loading="lazy" src'}="${cardUrl(displayFile(item))}" alt="${keypoint}" class="w-full h-full object-contain">
           </button>
           <div class="px-2 py-1.5 bg-white">
             <p class="text-[10px] text-gray-400 truncate">${section}</p>
@@ -814,6 +854,7 @@
       const flagged = allItems.filter(i => revisionSet.has(i.filename)).length;
       document.getElementById('selectionCount').textContent = `表示 ${visibleGroups.length} / ${groups.length}箇所（${visibleSelectionItems.length}枚） · 全体の未選定 ${unselected}箇所 · 要修正 ${flagged}枚`;
       rebuildVisibleGrid(visibleSelectionItems);
+      observeCards(els.imgGrid);
       updateReviewGuide();
       if (selectionRestorePending && allItems.length) {
         selectionRestorePending = false;

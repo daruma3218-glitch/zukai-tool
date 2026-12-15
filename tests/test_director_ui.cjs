@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const html = fs.readFileSync(path.join(__dirname, '../templates/progress.html'), 'utf8');
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1].replace('    tick();', '');
 
-function page(itemsPayload, status = 'completed', statusPayload = null, photoMode = 'original') {
+function page(itemsPayload, status = 'completed', statusPayload = null, photoMode = 'original', extra = {}) {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) {
@@ -25,7 +25,7 @@ function page(itemsPayload, status = 'completed', statusPayload = null, photoMod
     return elements.get(id);
   };
   const context = vm.createContext({
-    window: {}, console, setTimeout: () => 0,
+    window: {}, console, setTimeout: () => 0, clearTimeout() {}, ...extra,
     document: { getElementById: element, addEventListener() {} },
     fetch: async url => ({ ok: true, json: async () => url.includes('/api/items/')
       ? itemsPayload
@@ -78,6 +78,34 @@ test('候補は同じ抜粋の案を横に並べ、案の番号と種類を出�
   assert.match(grid.innerHTML, /地図/);
   assert.match(grid.innerHTML, /diagram_001_a\.png\?preview=card/);
   assert.doesNotMatch(p.run("imageUrl('diagram_001_a.png')"), /preview/);
+});
+
+test('一覧の先読みは2件ずつ。画面外、更新済み、取得失敗のカードで詰まらない', async () => {
+  let notify;
+  class Observer {
+    constructor(fn) { notify = fn; }
+    unobserve() {}
+    observe() {}
+    disconnect() {}
+  }
+  const p = page(candidates, 'completed', null, 'original', {IntersectionObserver: Observer});
+  await p.run('pollItems()');
+  assert.match(p.element('imgGrid').innerHTML, /data-preview="[^"]+preview=card/);
+  const images = Array.from({length: 7}, (_, i) =>
+    ({isConnected: true, dataset: {preview: 'url' + i}}));
+  notify(images.map(target => ({target, isIntersecting: true})));
+  assert.equal(images.filter(i => i.src).length, 2);
+  notify([{target: images[2], isIntersecting: false}]);
+  images[3].isConnected = false;
+  images[0].onerror();
+  assert.equal(images[4].src, 'url4');
+  p.run("observeCards(els.imgGrid)");
+  images[1].onload();
+  images[4].onload();
+  assert.equal(p.run('loadingCards'), 0);
+  assert.equal(images.filter(i => i.src).length, 3);
+  notify([{target: images[2], isIntersecting: true}]);
+  assert.equal(images[2].src, 'url2');
 });
 
 test('採用した画像があると「採用画像を保存」を枚数つきで出す', async () => {
