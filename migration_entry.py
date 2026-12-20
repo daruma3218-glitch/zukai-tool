@@ -63,6 +63,9 @@ class WorkerRuntime:
                 if not MigrationGate(self.module.app, self.root, self.mode).read_only():
                     self.module.recover_interrupted_jobs()
                 self.application = install(self.module, self.root)
+                if os.environ.get("RENDER_SERVICE_ID"):
+                    from sealed_materials import start
+                    start(self.root, MigrationGate(self.module.app, self.root, self.mode).read_only)
                 self.pid = os.getpid()
             application = self.application
         return application(environ, start_response)
