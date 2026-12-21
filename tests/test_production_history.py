@@ -286,3 +286,45 @@ def test_job_identity_is_attached_to_both_studio_routes(sample):
     finally:
         runtime.JOB_ID.set(old)
         runtime.CARD.set(old_card)
+
+
+def test_multiple_chapter_editions_are_browse_only(sample):
+    d, sign, now = sample
+    _, doc = unbound(d)
+    chapter = "本文の一部に句読点が含まれています。" * 80
+    clean = chapter.replace("。", "")
+    blocks = [[len(clean), history.digest(clean.encode())[:32]]]
+    (d / "manuscript.txt").write_text(chapter, encoding="utf-8")
+    other = shutil.copytree(d, d.parent / "20260601_010110_abcdef")
+    if not DIAGRAM:
+        ctx = history.read(other / "material_context.json")
+        put(other / "material_context.json", dict(ctx, job_id=other.name))
+    (other / "manuscript.txt").write_text("はじめに\n" + chapter, encoding="utf-8")
+    age(d)
+    age(other)
+    packet = sign(doc=doc, blocks=blocks)
+    assert history.identify(d.parent, history.verify(packet, now), DIAGRAM) is None
+    assert run(d, packet) == "linked_only"
+    assert run(d, packet) == "linked_only"
+    for edition in (d, other):
+        assert history.link_info(edition)["source"] == "chapter"
+        assert not history.retired(edition)
+        assert (edition/"images/example.png").exists()
+    assert run(d, sign(doc=doc, blocks=[[len(clean),"b"*32]])) == "no_match"
+    assert run(d, sign(doc=doc, blocks=blocks, channel="otona")) == "no_match"
+    for bad in ([[12, "a"*32]], blocks*2, [[len(clean), "bad"]]):
+        with pytest.raises(history.Hold):
+            run(d, sign(doc=doc, blocks=bad))
+    with pytest.raises(history.Hold):
+        run(d, sign(blocks=blocks))
+
+
+def test_chapter_rejects_changed_or_overlong_prefix(sample):
+    d, sign, _ = sample
+    _, doc = unbound(d)
+    body = "本文あいうえお" * 160
+    blocks = [[len(body), history.digest(body.encode())[:32]]]
+    for changed in (body[:-1]+"か", "別の章"*300 + body):
+        (d/"manuscript.txt").write_text(changed, encoding="utf-8")
+        assert run(d, sign(doc=doc, blocks=blocks)) == "no_match"
+        assert not history.link_info(d)

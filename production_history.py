@@ -52,6 +52,11 @@ def verify(packet, now, *, allow_links=False):
     PUBLIC.verify(data[:64], data[64:])
     p = json.loads(data[64:])
     info = allow_links and p["purpose"] == LINK_ONLY
+    blocks = p.get("blocks", [])
+    check(isinstance(blocks, list) and len(blocks) <= 8 and (not blocks or (p.get("doc") and p["card"]))
+          and all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
+                  and 800 <= pair[0] <= 40000 and re.fullmatch("[0-9a-f]{32}", pair[1]) for pair in blocks)
+          and len({pair[1] for pair in blocks}) == len(blocks), "publication")
     parts = p.get("parts", [])
     check(isinstance(parts, list) and len(parts) <= 12 and
           all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int and 5 <= pair[0] <= 96
@@ -171,12 +176,56 @@ def observe(d, p, source):
             write(path, json.dumps(dict(before, conflict=True)).encode())
             raise Hold("publication_conflict")
         check(not before.get("conflict"), "publication_conflict")
+        if source in ("chapter", "headings") and before["source"] in ("document", "card", "script"):
+            return
         if source == "headings" and before["source"] != source:
             return
         row["card"] = row["card"] or before["card"]
     row.update(source=source, checked=p["checked"])
     if before != row:
         write(path, json.dumps(row).encode())
+
+
+def related_chapters(output, proof, diagram, safe):
+    """Find a whole chapter, optionally preceded by a short introduction.
+
+    These observations are independent of resolve(). Multiple chapter versions
+    are useful for browsing. None of them is a full project authorization.
+    """
+    blocks = proof.get("blocks")
+    if not blocks or not proof.get("doc") or not proof["card"] or (diagram and proof["channel"] != "russia"):
+        return 0
+    matches = 0
+    for d in folders(output):
+        if not (d / "manuscript.txt").exists() or retired(d):
+            continue
+        if diagram:
+            code = read(d / "request.json", {}).get("card")
+            if code and code != proof["card"]:
+                continue
+        else:
+            ctx = read(d / "material_context.json", {})
+            if ctx:
+                if ctx.get("trello_url") or ctx.get("job_id") != d.name or ctx.get("channel_id") != proof["channel"]:
+                    continue
+            else:
+                raw = read(d / "job.json", {}).get("channel_id")
+                ch = {"keizai": "economy", "seikou": "success", "roshia": "russia"}.get(raw, raw)
+                if ch != proof["channel"]:
+                    continue
+        body = manuscript(d)
+        if len(body) > 300000:
+            continue
+        plain = re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", body).casefold())
+        if any(size <= len(plain) <= size * 4 // 3 and digest(plain[-size:].encode())[:32] == key
+               for size, key in blocks):
+            check(safe(d), "busy")
+            observe(d, proof, "chapter")
+            matches += 1
+    if matches:
+        print(f"[release-chapters] studio={'diagram' if diagram else 'material'} "
+              f"video_key={digest(proof['video'].encode())[:12]} matched={matches} mode=link", flush=True)
+    return matches
 
 
 def resolve(output, proof, diagram):
@@ -325,6 +374,8 @@ def cleanup(output, packet, diagram, safe, mirror=None, staged=None):
     p = verify(packet, time.time(), allow_links=True)
     d, source = resolve(output, p, diagram)
     if not d:
+        if related_chapters(output, p, diagram, safe):
+            return "linked_only"
         return "no_match"
     check(safe(d), "busy")
     old = read(marker(d), {})

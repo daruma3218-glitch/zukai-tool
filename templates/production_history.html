@@ -13,7 +13,7 @@ label{display:block;margin-top:20px;font-weight:700}.search{position:sticky;top:
 {% macro show_release(item) -%}
 {% if item.release %}<p class="hint">{% if item.release.conflict %}異なる公開記録があるため、整理を保留中です。
 {% else %}<a rel="noreferrer noopener" target="_blank" href="https://www.youtube.com/watch?v={{ item.release.video }}">{{ item.release.day }} 公開の動画 ↗</a>
-　{% if item.release.source == 'headings' %}章見出しから見つけた候補です。画像の整理は保留中です。{% else %}{{ '制作カード' if item.release.source == 'card' else '原稿全文' }}で照合済み{% endif %}
+　{% if item.release.source == 'chapter' %}章の本文が一致しました。画像は残しています。{% elif item.release.source == 'headings' %}章見出しから見つけた候補です。画像の整理は保留中です。{% else %}{{ '制作カード' if item.release.source == 'card' else '原稿全文' }}で照合済み{% endif %}
 {% endif %}</p>{% endif %}
 {%- endmacro %}
 <nav><a href="{{ '/materials/diagram/history' if diagram else '/materials' }}">← {{ '図解' if diagram else '素材' }}の制作一覧</a>
