@@ -410,6 +410,9 @@ def test_start_passes_candidate_and_map_modes(client, monkeypatch, sent, expecte
 def test_version_reports_director_tools(client):
     version = client.get("/version").json
     assert version["director_tools"]["adoption"] is True
+    assert version["production_history"] == {"policy": "studio-history-v1", "published_days": 30,
+                                             "include_adopted": True, "keep_instructions": True}
+    assert not version["director_tools"]["retention_keeps_adopted"]
     assert version["edit_image_model"] == "gpt-image-2.6-sunburst"
 
 

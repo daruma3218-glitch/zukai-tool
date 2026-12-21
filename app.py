@@ -137,8 +137,6 @@ def key_attribution():
         return jsonify({"error": "診断にはアプリのログイン設定が必要です。"}), 403
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     data = {
-        "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
-                               "include_adopted": True, "keep_instructions": True},
         "service": "zukai-tool", "provider": "gemini", "configured": bool(key),
         "key_suffix": key[-4:] if len(key) > 4 else "",
         "source_env": "GEMINI_API_KEY" if key else None,
@@ -160,6 +158,8 @@ def version():
     import subscription_runtime
     from PIL import __version__ as pillow_version
     return jsonify({
+        "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
+                               "include_adopted": True, "keep_instructions": True},
         "service": "zukai-tool",
         "pillow_version": pillow_version,
         "file_boundary_version": 1,
