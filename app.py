@@ -544,6 +544,7 @@ def _set_job_card(job_id: str) -> None:
     制作の進行ハブから ?card=<8文字> で開いた時だけ request.json に残る。PC のワーカーの記録
     routing.jsonl に入り、ハブが案件に結び付ける（2026-10-22）。読めなくてもジョブは止めない。"""
     try:
+        subscription_runtime.JOB_ID.set(job_id)
         subscription_runtime.set_card(load_json(OUTPUT_DIR / job_id / "request.json", {}).get("card", ""))
     except Exception as exc:
         print(f"[card] 案件のカードを付けられませんでした（処理は続けます）: {type(exc).__name__}", flush=True)

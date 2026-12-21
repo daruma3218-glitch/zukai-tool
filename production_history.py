@@ -16,6 +16,7 @@ import shutil
 import stat
 import threading
 import time
+import unicodedata
 import zipfile
 from datetime import datetime, timezone, timedelta
 
@@ -24,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 PUBLIC = Ed25519PublicKey.from_public_bytes(bytes.fromhex(
     "54ca42f8965c06ba4563f54f33ac2cbc389324e5c3326b324aedf1b58a669cdc"))
 PURPOSE = "studio-history-v1"
+LINK_ONLY = "studio-link-v1"
 JOB = re.compile(r"[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{6})?")
 PICTURES = {"images", "material_assets", "thumbs", "images_recovery_originals"}
 EXT = {".png", ".jpeg", ".jpg", ".webp"}
@@ -44,18 +46,26 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify(packet, now):
+def verify(packet, now, *, allow_links=False):
     check(isinstance(packet, str) and len(packet) <= 1400)
     data = base64.b64decode(packet, validate=True)
     PUBLIC.verify(data[:64], data[64:])
     p = json.loads(data[64:])
-    check(p["purpose"] == PURPOSE and p["channel"] in {"otona", "economy", "russia", "success"}
-          and re.fullmatch("[a-zA-Z0-9]{8}", p["card"]) and re.fullmatch("[a-zA-Z0-9_-]{11}", p["video"])
+    info = allow_links and p["purpose"] == LINK_ONLY
+    parts = p.get("parts", [])
+    check(isinstance(parts, list) and len(parts) <= 12 and
+          all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int and 5 <= pair[0] <= 96
+              and re.fullmatch("[0-9a-f]{24}", pair[1]) for pair in parts)
+          and len({pair[1] for pair in parts}) == len(parts)
+          and (not p.get("doc") or re.fullmatch("[0-9a-f]{64}", p["doc"])), "publication")
+    check((info or p["purpose"] == PURPOSE) and p["channel"] in {"otona", "economy", "russia", "success"}
+          and ((info and not p["card"] and parts) or re.fullmatch("[a-zA-Z0-9]{8}", p["card"]))
+          and re.fullmatch("[a-zA-Z0-9_-]{11}", p["video"])
           and (p["job"] == "" or re.fullmatch(r"[0-9]{8}_[0-9]{6}_[a-f0-9]{6}", p["job"]))
           and (p["diagram"] == "" or JOB.fullmatch(p["diagram"]))
           and (p["script"] == "" or re.fullmatch("[0-9a-f]{64}", p["script"]))
           and type(p["checked"]) is int and type(p["published"]) is int
-          and 0 < p["published"] <= p["checked"] - 30 * 86400 and 0 <= now - p["checked"] < 21600,
+          and 0 < p["published"] <= p["checked"] - (0 if info else 30 * 86400) and 0 <= now - p["checked"] < 21600,
           "publication")
     return p
 
@@ -115,19 +125,74 @@ def manuscript(d):
     return path.read_text(encoding="utf-8-sig")
 
 
-def identify(output, proof, diagram):
+def normalized(text):
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = re.sub(r"^[#\s]*(?:【章】|【見出し】)?\s*(?:第?\s*[\d一二三四五六七八九十]+\s*章)?", "", text)
+    return re.sub(r"[\W_]", "", text)
+
+
+def heading_match(body, parts):
+    """Only a reading aid, never authority to retire media. No fuzzy search."""
+    if not parts or len(body) > 300000:
+        return False
+    lines = [normalized(line) for line in body.splitlines() if 5 <= len(line) <= 130]
+    keys = [digest(line.encode())[:24] for line in lines if 5 <= len(line) <= 96]
+    start = count = chars = 0
+    for size, key in parts:
+        if key in keys[start:]:
+            start = keys.index(key, start) + 1
+            chars += size
+            count += 1
+    return count >= 3 and chars >= 20 and count * 5 >= len(parts) * 3
+
+
+def link_file(d):
+    # Keep observations out of the immutable project and its modification times.
+    return archive_dir(d) / (d.name + ".release.json")
+
+
+def link_info(d):
+    row = read(link_file(d), {})
+    if not row:
+        return {}
+    check(re.fullmatch(r"[a-zA-Z0-9_-]{11}", row["video"]))
+    return dict(row, day=datetime.fromtimestamp(row["published"], JST).strftime("%Y/%m/%d"))
+
+
+def observe(d, p, source):
+    """Conflicts hold both versions. Stored observations cannot authorize cleanup."""
+    check(not archive_dir(d).is_symlink() and not (archive_dir(d) / "stop").exists(), "protected")
+    path = link_file(d)
+    before = read(path, {})
+    row = {k: p[k] for k in ("video", "published", "card", "channel")}
+    if before:
+        if (any(before[k] != row[k] for k in ("video", "published", "channel")) or
+                (before["card"] and row["card"] and before["card"] != row["card"])):
+            write(path, json.dumps(dict(before, conflict=True)).encode())
+            raise Hold("publication_conflict")
+        check(not before.get("conflict"), "publication_conflict")
+        if source == "headings" and before["source"] != source:
+            return
+        row["card"] = row["card"] or before["card"]
+    row.update(source=source, checked=p["checked"])
+    if before != row:
+        write(path, json.dumps(row).encode())
+
+
+def resolve(output, proof, diagram):
+    """The PC authenticates the video. Confirm identity from the studio's own data."""
     expected = proof["diagram" if diagram else "job"]
-    found = []
+    found, hints = [], []
     if diagram and proof["channel"] != "russia":
-        return None
+        return None, ""
     for d in folders(output):
         if diagram:
-            request = read(d / "request.json", {})
-            code = request.get("card", "")
+            code = read(d / "request.json", {}).get("card", "")
         else:
-            if not (d / "material_context.json").exists():
+            ctx = read(d / "material_context.json", {})
+            if not ctx:
+                # Pre-studio jobs may lack channel or project provenance. No retirement.
                 continue
-            ctx = read(d / "material_context.json")
             if ctx["channel_id"] != proof["channel"] or ctx["job_id"] != d.name:
                 continue
             code = ""
@@ -137,21 +202,38 @@ def identify(output, proof, diagram):
                     continue
             elif not re.fullmatch("ms-[a-f0-9]{32}", ctx["project_id"]):
                 continue
-        # A link in a description alone can refer to a different project.
-        if code:
-            if code != proof["card"]:
-                continue
-        elif proof["script"] and (d / "manuscript.txt").is_file():
-            text = re.sub(r"\s+", "", manuscript(d))
-            if len(text) < 500 or digest(text.encode()) != proof["script"]:
-                continue
-        else:
+        if code and proof["card"]:
+            if code == proof["card"]:
+                found.append((d, "card"))
             continue
-        found.append(d)
-    if not found:
-        return None
-    check(len(found) == 1 and (not expected or found[0].name == expected), "ambiguous")
-    return found[0]
+        if not ((proof["script"] or proof.get("doc") or proof.get("parts")) and
+                (d / "manuscript.txt").is_file()):
+            continue
+        body = manuscript(d)
+        text = re.sub(r"\s+", "", body)
+        plain = re.sub(r"(?m)^[ \t]*【章】", "", body)
+        plain = re.sub(r"\s+", "", plain)
+        if (not code and proof["card"] and len(text) >= 500 and
+                digest(text.encode()) == proof["script"]):
+            found.append((d, "script"))
+        elif (not code and proof["card"] and len(plain) >= 1500 and
+              digest(plain.encode()) == proof.get("doc")):
+            found.append((d, "document"))
+        elif heading_match(body, proof.get("parts")):
+            hints.append((d, "headings"))
+    if not found and not hints:
+        return None, ""
+    # Repeated episodes and alternate generations must never pick the first match.
+    matches = found or hints
+    check(len(matches) == 1 and (not expected or matches[0][0].name == expected), "ambiguous")
+    if found and hints:
+        raise Hold("ambiguous")
+    return matches[0]
+
+
+def identify(output, proof, diagram):
+    d, source = resolve(output, proof, diagram)
+    return None if source == "headings" or proof.get("purpose") == LINK_ONLY else d
 
 
 def eligible(d, diagram):
@@ -240,17 +322,30 @@ def verify_snapshot(raw, hashes):
 
 def cleanup(output, packet, diagram, safe, mirror=None, staged=None):
     """Called inside the studio's write barrier. Resume ONLY with fresh proof."""
-    p = verify(packet, time.time())
-    d = identify(output, p, diagram)
+    p = verify(packet, time.time(), allow_links=True)
+    d, source = resolve(output, p, diagram)
     if not d:
         return "no_match"
+    check(safe(d), "busy")
     old = read(marker(d), {})
+    if old and old["state"] == "prepared":
+        check(all(old["binding"][key] == p[key] for key in ("video", "published", "channel", "card")), "changed")
+    observe(d, p, source)
+    print(f"[release-link] studio={'diagram' if diagram else 'material'} source={source} "
+          f"video_key={digest(p['video'].encode())[:12]} job_key={digest(d.name.encode())[:12]} "
+          f"mode={'link' if p['purpose'] == LINK_ONLY or source == 'headings' else 'review'}", flush=True)
+    if source == "headings" or p["purpose"] == LINK_ONLY:
+        return "linked_only"
+    # The deletion branch accepts only a fresh full 30-day attestation.
+    check(verify(packet, time.time()) == p, "publication")
     if old and old["state"] == "done":
         return "already_done"
     check(safe(d), "busy")
     protected = eligible(d, diagram)
     hashes, targets = inventory(d, p["published"], protected)
     binding = {k: p[k] for k in ("card", "channel", "published", "video", "script", "job", "diagram")}
+    if source == "document":
+        binding["doc"] = p["doc"]
     check("manuscript.txt" in hashes and "job.json" in hashes and
           ("prompts.json" in hashes or "manifest.json" in hashes or "rows_progress.json" in hashes), "incomplete")
     # The same parser used in the staff viewer must succeed before deleting anything.
@@ -320,7 +415,7 @@ def header(d, diagram):
     name = {"otona": "大人の学び直しTV", "economy": "カラクリ経済学", "russia": "ロシア解体新書",
             "china": "中国社会紀行", "success": "成功の法則"}.get(channel, channel)
     return dict(id=d.name, title=title, channel=channel, name=name,
-                retired=retired(d), pinned=pinned(d))
+                retired=retired(d), pinned=pinned(d), release=link_info(d))
 
 
 def details(d, diagram):

@@ -169,7 +169,7 @@ class InternalServer(HTTPServer):
 def handle_publication(packet, module, guard, read_only):
     import production_history as history
     import retention
-    proof = history.verify(packet, time.time())
+    proof = history.verify(packet, time.time(), allow_links=True)
     if proof["channel"] != "russia" or read_only():
         raise ValueError()
     with guard.lock, history.LOCK:

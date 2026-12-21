@@ -204,3 +204,85 @@ def test_internal_publication_requires_an_idle_studio(sample):
         receive(sign(published=now-12*86400))
     assert not history.retired(d)
     assert receive(sign()) == 200 and history.retired(d)
+
+
+def unbound(d):
+    path = d / ("request.json" if DIAGRAM else "material_context.json")
+    ctx = history.read(path)
+    if DIAGRAM:
+        ctx["card"] = ""
+    else:
+        ctx.update(project_id="ms-" + "a"*32, trello_url="")
+    put(path, ctx)
+    lines = ["ロシアから見る日露戦争", "ロシア敗北の意味", "もしもロシアが勝っていたら"]
+    body = "\n".join("【章】" + s + "\n" + "原稿本文です。" * 130 for s in lines)
+    (d / "manuscript.txt").write_text(body, encoding="utf-8")
+    age(d)
+    plain = body.replace("【章】", "").replace("\n", "")
+    return [[len(s), history.digest(s.encode())[:24]] for s in lines], history.digest(plain.encode())
+
+
+def test_bind_before_day_30_and_recheck_on_due_date(sample):
+    d, sign, now = sample
+    probe = sign(purpose=history.LINK_ONLY, published=now-300)
+    assert run(d, probe) == "linked_only"
+    with pytest.raises(history.Hold):
+        history.verify(probe, now)
+    assert not history.retired(d) and history.header(d, DIAGRAM)["release"]["source"] == "card"
+    client = app.app.test_client()
+    with client.session_transaction() as s:
+        s["authenticated"] = True
+    for page in ["/production-history", "/production-history/" + JOB]:
+        assert "watch?v=Abc01234567" in client.get(page).text
+    assert run(d, probe) == "linked_only"
+    assert (d / "images/example.png").exists()
+    with pytest.raises(history.Hold, match="publication_conflict"):
+        run(d, sign(video="BBBBBBBBBBB"))
+    assert history.link_info(d)["conflict"] and not history.retired(d)
+
+
+def test_same_order_is_only_a_hint_until_exact_full_text(sample):
+    d, sign, now = sample
+    parts, doc = unbound(d)
+    assert run(d, sign(parts=parts[::-1])) == "no_match"
+    assert run(d, sign(parts=parts[:2])) == "no_match"
+    assert run(d, sign(parts=parts, card="", purpose=history.LINK_ONLY)) == "linked_only"
+    assert run(d, sign(parts=parts, doc="0"*64)) == "linked_only"
+    assert history.link_info(d)["source"] == "headings"
+    assert (d / "images/example.png").exists()
+    assert run(d, sign(doc=doc, parts=parts, purpose=history.LINK_ONLY)) == "linked_only"
+    assert not history.retired(d)
+    assert run(d, sign(doc=doc, parts=parts)) == "retired"
+    assert history.link_info(d)["source"] == "document"
+    assert "【章】" in history.manuscript(d)
+
+
+def test_no_guessing_from_duplicates_or_unsigned_values(sample):
+    d, sign, now = sample
+    parts, doc = unbound(d)
+    for fields in (dict(parts=parts+parts), dict(doc="broken"), dict(parts=[[8, "x"]]),
+                   dict(card="", parts=parts), dict(purpose=history.LINK_ONLY, published=now+1)):
+        with pytest.raises(history.Hold):
+            run(d, sign(**fields))
+    new = shutil.copytree(d, d.parent / "20260601_023456_abc321")
+    if not DIAGRAM:
+        ctx = history.read(new / "material_context.json")
+        put(new / "material_context.json", dict(ctx, job_id=new.name))
+    for fields in (dict(parts=parts), dict(doc=doc)):
+        with pytest.raises(history.Hold, match="ambiguous"):
+            run(d, sign(**fields))
+    assert not history.retired(d) and not history.link_info(d)
+
+
+def test_job_identity_is_attached_to_both_studio_routes(sample):
+    import subscription_runtime as runtime
+    d, _, _ = sample
+    old = runtime.JOB_ID.get()
+    old_card = runtime.CARD.get()
+    try:
+        app._set_job_card(d.name)
+        assert runtime.JOB_ID.get() == d.name
+        assert runtime.CARD.get() == CARD
+    finally:
+        runtime.JOB_ID.set(old)
+        runtime.CARD.set(old_card)
