@@ -211,7 +211,7 @@ def test_snapshot_groups_candidates_and_hides_edit_files(client, tmp_path):
     orphan = next(i for i in snap["items"] if i["filename"] == "diagram_001_b.png")
     assert (orphan["group"], orphan["variant"]) == (1, "b")
     assert snap["available_images"] == 3  # ZIP には手直し版も入る
-    assert snap["retention"]["expires_at"]
+    assert snap["retention"]["expires_at"] is None and snap["retention"]["basis"] == "published"
 
 
 # ===== 手直し =====

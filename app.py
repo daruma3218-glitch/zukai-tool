@@ -124,6 +124,10 @@ def login_required(f):
     return decorated
 
 
+import production_history
+production_history.install(app, login_required, lambda: OUTPUT_DIR, diagram=True)
+
+
 @app.route("/settings/api-usage")
 @app.route("/api/key-attribution")
 @login_required
@@ -133,6 +137,8 @@ def key_attribution():
         return jsonify({"error": "診断にはアプリのログイン設定が必要です。"}), 403
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     data = {
+        "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
+                               "include_adopted": True, "keep_instructions": True},
         "service": "zukai-tool", "provider": "gemini", "configured": bool(key),
         "key_suffix": key[-4:] if len(key) > 4 else "",
         "source_env": "GEMINI_API_KEY" if key else None,
@@ -190,7 +196,7 @@ def version():
         "default_image_model": resolve_openai_image_model(),
         "edit_image_model": resolve_edit_model(),
         "director_tools": {"candidates": list(CANDIDATE_MODES), "map_renderer": map_renderer.enabled(),
-                           "retention_days": retention.retention_days(), "retention_keeps_adopted": True,
+                           "retention_days": 30, "retention_keeps_adopted": False,
                            "edits": sorted(image_edit.ACTIONS), "adoption": True},
     })
 
@@ -259,7 +265,7 @@ def logout():
 # ====== ジョブ管理 ======
 @app.before_request
 def start_retention_once():
-    # 古いジョブの自動削除（起動後1回＋6時間ごと）。プロセスごとに1本だけ動く。
+    # 容量の計測のみ。整理は公開確認を受けたときに限る。
     retention.start_scheduler(OUTPUT_DIR)
 
 
@@ -521,24 +527,12 @@ def _image_snapshot(result_dir: Path, images=None, *, read_metadata=load_json) -
     snapshot["edits"] = edits
     snapshot["adopted"] = sorted(image_edit.load_adoption(result_dir))
     snapshot["needs_revision"] = sorted(image_edit.load_revision_marks(result_dir))
-    expires = retention.expires_at(result_dir) if result_dir.is_dir() else None
-    snapshot["retention"] = {"days": retention.retention_days(), "trimmed": trimmed,
-                             "expires_at": expires.isoformat(timespec="minutes") if expires else None}
+    snapshot["retention"] = {"days": 30, "trimmed": trimmed, "expires_at": None, "basis": "published"}
     return snapshot
 
 
 def _retention_notice():
-    """自動削除の知らせ（容量の警告、または直近7日の容量超過による整理）。"""
-    state = retention.load_state(OUTPUT_DIR)
-    if state.get("warning"):
-        return state["warning"]
-    try:
-        at = datetime.fromisoformat(state.get("at") or "")
-    except ValueError:
-        return None
-    if state.get("capacity_triggered") and datetime.now() - at < timedelta(days=7):
-        return "保存領域が上限に近づいたため、古い結果を自動で整理しました（☆で採用した画像は残しています）。"
-    return None
+    return retention.load_state(OUTPUT_DIR).get("warning")
 
 
 _IMAGE_NAME_RE = re.compile(r"^diagram_(\d{3})(?:_([a-c]))?$")
@@ -653,7 +647,7 @@ def index():
     last_run = None  # 直近の完了ジョブの実績（作成画面の所要時間の目安に使う）
     if OUTPUT_DIR.exists():
         for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
-            if not d.is_dir() or job_directory(OUTPUT_DIR, d.name) is None:
+            if not d.is_dir() or job_directory(OUTPUT_DIR, d.name) is None or production_history.retired(d):
                 continue
             manifest = load_json(d / "manifest.json", {})
             job_state = load_json(d / "job.json", {})

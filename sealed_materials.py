@@ -63,8 +63,9 @@ class Storage:
         return dict(free=fs.free, reserve=reserve, used=self.used, available=available)
 
     def check(self, method, name, stamp, size, signature):
-        if (method not in ("GET", "PUT") or not (NAME.fullmatch(name) or name == "space")
+        if (method not in ("GET", "PUT", "POST") or not (NAME.fullmatch(name) or name == "space")
                 or not re.fullmatch("[0-9]{10}", stamp) or abs(time.time() - int(stamp)) > 90
+                or (method == "POST" and (name == "space" or not 64 <= size <= 1400))
                 or (method == "GET" and size) or (method == "PUT" and
                     (not 32 <= size <= MAX or name == "space"))):
             raise ValueError()
@@ -146,13 +147,18 @@ class Handler(BaseHTTPRequestHandler):
             data = self.rfile.read(size)
             if len(data) != size:
                 raise ValueError()
+            if self.command == "POST":
+                if hashlib.sha256(data).hexdigest() != name or vault.read_only():
+                    raise ValueError()
+                # An additional PC signature is mandatory. This packet is never a media object.
+                return self.reply(self.server.on_publication(data.decode("ascii")))
             return self.reply(vault.put(name, data))
         except FileNotFoundError:
             return self.reply(404)
         except (InvalidSignature, OSError, ValueError, OverflowError):
             return self.reply(403)
 
-    do_PUT = do_GET = serve
+    do_POST = do_PUT = do_GET = serve
 
 
 class InternalServer(HTTPServer):
@@ -160,13 +166,41 @@ class InternalServer(HTTPServer):
         return ipaddress.ip_address(address[0]).is_private
 
 
-def start(root, read_only):
+def handle_publication(packet, module, guard, read_only):
+    import production_history as history
+    import retention
+    proof = history.verify(packet, time.time())
+    if proof["channel"] != "russia" or read_only():
+        raise ValueError()
+    with guard.lock, history.LOCK:
+        if guard._read() is not None or guard._busy():
+            return 503
+        lock = retention._acquire_lock(module.OUTPUT_DIR)
+        if lock is None:
+            return 503
+        try:
+            result = history.cleanup(module.OUTPUT_DIR, packet, True, lambda d: not read_only())
+        except history.Hold as exc:
+            print(f"[production-history] held={exc}", flush=True)
+            return 503 if str(exc) in {"busy", "changed", "writing"} else 200
+        except Exception as exc:
+            print("[production-history] error=" + type(exc).__name__, flush=True)
+            return 503
+        finally:
+            lock.unlink(missing_ok=True)
+        print(f"[production-history] diagram={result}", flush=True)
+    return 200
+
+
+def start(root, read_only, module=None, guard=None):
     if not os.environ.get("RENDER_SERVICE_ID") or read_only():
         return
     try:
         vault = Storage(root, read_only, PUBLIC)
         server = InternalServer(("0.0.0.0", PORT), Handler)
         server.vault = vault
+        server.on_publication = lambda packet: handle_publication(packet, module, guard, read_only)
+        print("[production-history] policy=studio-history-v1 ready=diagram", flush=True)
         threading.Thread(target=server.serve_forever, daemon=True, name="sealed-store").start()
         host = os.environ.get("RENDER_DISCOVERY_SERVICE", "").removesuffix("-discovery")
         print(f"[sealed-store] internal={host} port={PORT} " +

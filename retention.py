@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
-"""生成物の保存期間: 古いジョブを自動で削除する（2026-09-24）。
+"""Disk measurements and compatibility with previously trimmed jobs.
 
-Render の永続ディスク（DATA_DIR / /data）に保存すると再起動・更新では消えなくなる一方、
-画像はジョブ1件で約80〜180MB 増えるため、放置すると容量が尽きて生成が止まる。
-
-- 完了・エラーで終わったジョブを、最後の更新から ZUKAI_RETENTION_DAYS 日（既定30日）で削除する。0 以下で無効。
-- ディスク使用量が ZUKAI_RETENTION_MAX_USAGE（既定0.80）を超えたら、終わったジョブを古い順に
-  使用量が「上限−0.10」になるまで削除する。
-- ☆で採用した画像（adoption.json）は消さない。採用のあるジョブは、採用していない画像だけを消し、
-  採用画像と記録（JSON）を残す（retention_trimmed.json を置き、以後は対象外）。
-  採用記録が読めないジョブは、採用画像を誤って消さないよう丸ごと保留する。
-- 採用画像だけで容量の上限を超えている場合は消さずに警告を残し、画面に知らせる（retention_state.json）。
-- 実行中・待機中のジョブは消さない（3日以上更新が止まったものは終わったものとして扱う）。
-- 削除するのは出力先直下の YYYYMMDD_HHMMSS 形式のフォルダだけ。リンクはたどらない。
-- 削除は出力先の retention_log.jsonl に記録する。
+No file is retired by age or utilization. Only a verified publication in
+production_history can release generated images.
 """
-
 import json
 import os
 import re
@@ -146,7 +134,7 @@ def expires_at(job_dir: Path, days: Optional[int] = None) -> Optional[datetime]:
 
 
 def load_state(output_dir: Path) -> dict:
-    """直近の自動削除の要約（画面の知らせ用）。"""
+    """直近の容量計測（画面の知らせ用）。"""
     try:
         data = json.loads((Path(output_dir) / STATE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -228,7 +216,7 @@ def _log(output_dir: Path, entry: dict) -> None:
 def run_retention(output_dir: Path, *, now: Optional[datetime] = None, days: Optional[int] = None,
                   max_usage: Optional[float] = None,
                   usage_fn: Callable = shutil.disk_usage, dry_run: bool = False) -> dict:
-    """期限切れ・容量超過のジョブを整理し、結果の要約を返す（採用画像は消さない）。"""
+    """Measure disk pressure only, including from legacy scheduler calls."""
     output_dir = Path(output_dir)
     now = now or datetime.now()
     days = retention_days() if days is None else days
@@ -244,95 +232,13 @@ def run_retention(output_dir: Path, *, now: Optional[datetime] = None, days: Opt
     try:
         jobs = _job_dirs(output_dir)
         summary["checked"] = len(jobs)
-        finished = [(last_update(job), job) for job in jobs if is_finished(job, now)]
-        finished.sort(key=lambda pair: pair[0])
-
-        def record(kind: str, job: Path, updated: datetime, reason: str, size: int, **extra) -> None:
-            entry = {"at": now.isoformat(timespec="seconds"), "job_id": job.name, "action": kind,
-                     "reason": reason, "bytes": size, "last_update": updated.isoformat(timespec="seconds"),
-                     "dry_run": dry_run, **extra}
-            summary[kind].append(entry)
-            _log(output_dir, entry)
-
-        def delete(job: Path, updated: datetime, reason: str) -> int:
-            size = _dir_bytes(job)
-            if not dry_run:
-                shutil.rmtree(job, ignore_errors=True)
-                if job.exists():
-                    return 0
-            record("deleted", job, updated, reason, size)
-            return size
-
-        def trim(job: Path, updated: datetime, reason: str, keep: set) -> int:
-            """採用していない画像だけを消し、採用画像と記録を残す。"""
-            images = job / "images"
-            freed = removed = 0
-            if images.is_dir() and not images.is_symlink():
-                for path in images.iterdir():
-                    if path.name in keep:
-                        continue
-                    try:
-                        if path.is_dir() and not path.is_symlink():
-                            size = _dir_bytes(path)
-                            if not dry_run:
-                                shutil.rmtree(path, ignore_errors=True)
-                        else:
-                            size = path.lstat().st_size
-                            if not dry_run:
-                                path.unlink()
-                    except OSError:
-                        continue
-                    freed += size
-                    removed += 1
-            if not dry_run:
-                marker = {"at": now.isoformat(timespec="seconds"), "reason": reason,
-                          "kept": sorted(keep), "removed_files": removed, "bytes": freed}
-                try:
-                    (job / TRIM_MARKER).write_text(json.dumps(marker, ensure_ascii=False, indent=2),
-                                                   encoding="utf-8")
-                except OSError:
-                    pass
-            record("trimmed", job, updated, reason, freed, kept=len(keep), removed_files=removed)
-            return freed
-
-        def dispose(job: Path, updated: datetime, reason: str) -> int:
-            if is_trimmed(job):
-                return 0  # 採用画像だけが残っている
-            keep, readable = adopted_files(job)
-            if not readable:
-                if job.name not in summary["kept_unreadable"]:
-                    summary["kept_unreadable"].append(job.name)
-                    _log(output_dir, {"at": now.isoformat(timespec="seconds"), "job_id": job.name,
-                                      "action": "kept", "reason": "採用記録を読めないため保留", "dry_run": dry_run})
-                return 0
-            if keep:
-                return trim(job, updated, reason, keep)
-            return delete(job, updated, reason)
-
-        remaining = []
-        for updated, job in finished:
-            if days > 0 and now - updated >= timedelta(days=days):
-                dispose(job, updated, f"{days}日を過ぎた")
-            else:
-                remaining.append((updated, job))
-
+        summary["kept_unreadable"] = [j.name for j in jobs if not adopted_files(j)[1]]
         at = now.isoformat(timespec="seconds")
         initial = _disk_usage(output_dir, usage_fn)
         measured = initial
         ratio = initial.used / initial.total if initial else None
         if ratio is not None and ratio > max_usage:
             summary["capacity_triggered"] = True
-            target = max_usage - 0.10
-            projected_used = initial.used
-            for updated, job in remaining:
-                if projected_used / initial.total <= target:
-                    break
-                projected_used -= dispose(job, updated, f"容量が{int(max_usage * 100)}%を超えた")
-            if dry_run:
-                ratio = max(0, projected_used) / initial.total
-            elif projected_used != initial.used:
-                measured = _disk_usage(output_dir, usage_fn)
-                ratio = measured.used / measured.total if measured else None
 
         latest = measured or initial
         last_measurement = ({"at": at, "usage_ratio": round(latest.used / latest.total, 4)}
@@ -344,8 +250,8 @@ def run_retention(output_dir: Path, *, now: Optional[datetime] = None, days: Opt
                 summary["warning"] += (f"前回の実測は{when}（サーバー時刻）の"
                                        f"{last_measurement['usage_ratio']:.1%}です。")
         elif ratio > max_usage:
-            summary["warning"] = (f"保存領域の{int(ratio * 100)}%を使っています。採用した画像や"
-                                  "実行中の結果は自動では消さないため、不要な結果の整理かディスクの増量が必要です。")
+            summary["warning"] = (f"保存領域の{int(ratio * 100)}%を使っています。"
+                                  "容量だけを理由に画像は削除しません。管理者にご連絡ください。")
         if summary["warning"]:
             _log(output_dir, {"at": at, "action": "warning", "reason": summary["warning"], "dry_run": dry_run})
         summary["usage_ratio"] = round(ratio, 4) if ratio is not None else None

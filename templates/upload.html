@@ -68,6 +68,7 @@
       </div>
     </div>
   </nav>
+  <p class="max-w-6xl mx-auto px-6 mt-3 text-sm"><a href="/production-history" class="text-purple-700 underline">設定・指示の履歴を見る →</a>　動画公開から30日後以降は採用画像も整理対象です。</p>
 
   <div class="max-w-6xl mx-auto px-6 py-8"{% if history_only %} id="diagram-archive"{% endif %}>
     <nav class="workspace-switcher" aria-label="作業へのショートカット"><a href="#studio-input" aria-current="page"><span aria-hidden="true">＋</span> 新しくつくる</a><a href="#studio-history"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2"/></svg> 保存した制作を探す <span class="history-total">{{ past_jobs|length }}</span></a></nav>

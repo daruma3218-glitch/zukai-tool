@@ -34,6 +34,13 @@ def test_signed_internal(tmp_path, monkeypatch):
     try:
         payload = b"SMV1"+os.urandom(75)
         name = hashlib.sha256(payload).hexdigest()
+        proof = b"A" * 192
+        token = hashlib.sha256(proof).hexdigest()
+        server.on_publication = lambda p: 200 if p.encode() == proof else 403
+        assert request("POST", token, proof, signed=False)[0] == 403
+        assert request("POST", token, b"B"*192)[0] == 403
+        assert request("POST", token, proof)[0] == 200
+        assert request("GET", token)[0] == 404
         assert request("GET", "space")[0] == 200
         assert request("GET", "space", signed=False)[0] == 403
         assert request("GET", name)[0] == 404
