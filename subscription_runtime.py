@@ -35,7 +35,9 @@ ROUTING_VERSION = "2026-09-07-editorial-v2"
 # 2026-12-08 社長「全体として共通システムは新しいモデルを呼び出して使えるようにしておいてほしい。エラーが起きないように」:
 # 系列ごとの最新。道具に書かれた古い名前はここへ置き換えて呼ぶ（resolve_route）。新しいモデルが出たらここだけ直す。
 # 12/8 に各系列の応答を確認。Astra 6.3 は 12/13 に Codex CLI 0.177.4 の ChatGPT 契約で確認。
-LATEST_CLAUDE_MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+# 2026-12-22 社長「5.6 に替える」「他にも5.5で使っているシステムなどがあれば、変更お願いします」: Opus 5.6・Sonnet 5.6
+# （12/21 公開・5.5 と同じ料金）へ。Claude CLI 2.1.354 で応答を確認。Haiku は 5.5 が最新のまま。
+LATEST_CLAUDE_MODELS = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5",
                         "fable": "claude-fable-5-2"}
 LATEST_CODEX_MODELS = {"astra": "gpt-6.3-astra", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}
 # Explicit stages only. A workload never overrides a caller's explicit model.
@@ -171,7 +173,47 @@ def cli_path(provider):
         candidates = list(bundled.glob("*/codex.exe")) if bundled.is_dir() else []
         if candidates:
             return str(max(candidates, key=lambda p:p.stat().st_mtime))
+    if provider == "claude" and os.name == "nt":
+        # 2026-12-22: PATH の CLI（AI_Runtime の 2.1.302）は Opus 5.6 を知らず、別名 opus/sonnet が 5.5 のままになる。
+        # Desktop が自動で更新する同梱の CLI・AI_Runtime・PATH のうち版番号が最大のものを使う（SUBSK_CLAUDE_CLI で固定も可）。
+        pinned = os.environ.get("SUBSK_CLAUDE_CLI", "").strip()
+        if pinned and Path(pinned).is_file():
+            return pinned
+        newest = _newest_claude_cli()
+        if newest:
+            return newest
     return shutil.which(provider)
+
+
+def _cli_version(path):
+    """パスの中の版番号（…/claude-code/2.1.354/<ハッシュ>/claude.exe・…/claude/2.1.302/claude.exe）。無ければ (0,)"""
+    found = re.findall(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])", str(path))
+    return tuple(int(x) for x in found[-1].split(".")) if found else (0,)
+
+
+def _claude_cli_globs(include_runtime=True):
+    import glob
+    home = Path.home()
+    roaming = Path(os.environ.get("APPDATA") or str(home/"AppData"/"Roaming"))
+    local = Path(os.environ.get("LOCALAPPDATA") or str(home/"AppData"/"Local"))
+    patterns = [roaming/"Claude"/"claude-code"/"*"/"claude.exe",
+                local/"Packages"/"Claude_*"/"LocalCache"/"Roaming"/"Claude"/"claude-code"/"*"/"claude.exe",
+                local/"Claude-Data"/"*"/"claude-code"/"*"/"*"/"claude.exe"]  # 新PC の Desktop（2026-12-22 確認）
+    if include_runtime:
+        patterns.append(home/"AI_Runtime"/"claude"/"*"/"claude.exe")
+    return [p for pattern in patterns for p in glob.glob(str(pattern))]
+
+
+def _newest_claude_cli():
+    try:
+        found = _claude_cli_globs()
+        on_path = shutil.which("claude")
+        if on_path:
+            found.append(on_path)
+        found = [p for p in found if Path(p).is_file()]
+        return max(found, key=_cli_version) if found else None
+    except Exception:
+        return None
 
 
 def check_auth(provider, env=None):
@@ -676,8 +718,8 @@ def _claude_supports_xhigh(model):
 # （claude-sonnet-4-20250514 は提供が終わり、X自動ポスト通知の Claude が 11/24〜毎回失敗していた）。ロシア解体新書も対象。
 # 古い指定を残したい道具だけ、環境変数 SUBSK_KEEP_LEGACY_MODEL_TOOLS（道具名をカンマ区切り）で除く。
 _LEGACY_CLAUDE_UPGRADES = (
-    (re.compile(r"^claude-(?:opus-4(?:[-.@].*)?|opus-5(?:-\d{8})?|3-opus.*)$"), "opus"),
-    (re.compile(r"^claude-(?:sonnet-4(?:[-.@].*)?|sonnet-5(?:-\d{8})?|3-(?:5-|7-)?sonnet.*)$"), "sonnet"),
+    (re.compile(r"^claude-(?:opus-4(?:[-.@].*)?|opus-5(?:-5)?(?:-\d{8})?|3-opus.*)$"), "opus"),  # 12/22 5.5→5.6
+    (re.compile(r"^claude-(?:sonnet-4(?:[-.@].*)?|sonnet-5(?:-5)?(?:-\d{8})?|3-(?:5-|7-)?sonnet.*)$"), "sonnet"),
     (re.compile(r"^claude-(?:haiku-4(?:[-.@].*)?|3-(?:5-)?haiku.*)$"), "haiku"),
     (re.compile(r"^claude-fable-5(?:-1)?(?:-\d{8})?$"), "fable"),
 )
@@ -771,13 +813,10 @@ def _desktop_claude_cli():
     # 2026-09-24: MSIX 版 Desktop が自動更新する CLI の実体は %LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code。
     # パッケージ内のプロセスには %APPDATA%\Claude\claude-code として見えるが、タスクスケジューラ起動の常駐(subsk-worker 等)には見えず、
     # npm 版が知らない完全なモデルID(claude-opus-5-5)の再実行が空振りした → 両方を探し、版番号が最大のものを使う。
+    # 2026-12-22: 新PC の Desktop は %LOCALAPPDATA%\Claude-Data\<id>\claude-code\<版>\<ハッシュ>\claude.exe に置く。
     try:
-        import glob
-        roaming=Path(os.environ.get("APPDATA") or str(Path.home()/"AppData"/"Roaming"))
-        local=Path(os.environ.get("LOCALAPPDATA") or str(Path.home()/"AppData"/"Local"))
-        cands=glob.glob(str(roaming/"Claude"/"claude-code"/"*"/"claude.exe"))
-        cands+=glob.glob(str(local/"Packages"/"Claude_*"/"LocalCache"/"Roaming"/"Claude"/"claude-code"/"*"/"claude.exe"))
-        return max(cands,key=lambda p:[int(x) for x in re.findall(r"\d+",Path(p).parent.name)]) if cands else None
+        cands=_claude_cli_globs(include_runtime=False)
+        return max(cands,key=_cli_version) if cands else None
     except Exception:
         return None
 
