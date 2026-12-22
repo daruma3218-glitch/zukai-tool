@@ -51,6 +51,7 @@ def test_photos_request_native_size_and_use_the_scene_without_bars(tmp_path, pro
     if provider == "gpt-image":
         assert seen["photo"]["size"] == "1536x864"
         assert seen["chart"]["size"] == "1536x1024"
+        assert {seen[k]["background"] for k in ("photo", "chart")} == {"opaque"}  # 透明で返ると黒い背景になる
     else:
         assert seen["photo"]["config"].image_config.aspect_ratio == "16:9"
         assert seen["chart"]["config"].image_config is None

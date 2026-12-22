@@ -223,6 +223,7 @@ def test_edit_transitions_only_after_shared_slot_and_closes_client(tmp_path, mon
         assert state["status"] == "running" and state["started_at"]
         assert image_edit.request_edit(path, "diagram_001.png", "instruct", "test")["duplicate"]
         constructor.assert_called_once_with(api_key="fixture", timeout=180, max_retries=0)
+        assert sdk.images.with_streaming_response.edit.call_args.kwargs["background"] == "opaque"
     finally:
         release.set()
     assert done.wait(3)

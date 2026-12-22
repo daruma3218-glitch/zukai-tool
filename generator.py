@@ -56,6 +56,9 @@ OPENAI_IMAGE_MODEL_CHOICES = [
 VALID_OPENAI_IMAGE_MODELS = {m for m, _ in OPENAI_IMAGE_MODEL_CHOICES}
 # 1枚ずつの手直し（文字消し・指示直し）は、編集の精度を重視した Sunburst を既定にする。
 DEFAULT_EDIT_MODEL = "gpt-image-2.6-sunburst"
+# 背景は必ず不透明で描かせる（2026-12-22）。指定しないと画像AIが選び、透明で返った画像の透明を外した所が
+# 黒くなることがある（素材スタジオのカラクリの図解で起きた）。
+OPENAI_BACKGROUND = "opaque"
 CONFIGURED_OPENAI_MODEL_UPGRADES = {
     "gpt-image-2": DEFAULT_OPENAI_MODEL,
     "gpt-image-2.5-flare": DEFAULT_OPENAI_MODEL,
@@ -358,6 +361,7 @@ def _sync_generate_image_openai(
                 n=1,
                 size=size,
                 quality=quality,
+                background=OPENAI_BACKGROUND,
             )
 
             if not response or not response.data:
@@ -478,6 +482,7 @@ def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_
                 size=f"{EDIT_SIZE[0]}x{EDIT_SIZE[1]}",
                 quality=quality,
                 n=1,
+                background=OPENAI_BACKGROUND,
             ) as response:
                 if not _save_edit_response(response, canvas_size, box, output_path):
                     last_error = "no image in response"
