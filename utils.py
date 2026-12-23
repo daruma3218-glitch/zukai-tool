@@ -172,6 +172,14 @@ def load_json(path: Path, default=None):
         return default if default is not None else {}
 
 
+def saved_title(job_dir: Path, *records) -> str:
+    """回の題。終わりまで進まなかった回は記録に題が無いことがあるので、その時だけ原稿の分析の結果から取る。"""
+    def title_in(record):
+        title = record.get("title") if isinstance(record, dict) else None
+        return title.strip() if isinstance(title, str) else ""
+    return next(filter(None, map(title_in, records)), "") or title_in(load_json(Path(job_dir) / "analysis.json", {}))
+
+
 def decode_text(raw: bytes):
     """原稿ファイル（.txt）の文字。読めなければ None（2026-12-24）。
 

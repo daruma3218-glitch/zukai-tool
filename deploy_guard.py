@@ -26,6 +26,11 @@ REOPEN_SECONDS = 30 * 60
 _JOB = r"[A-Za-z0-9_-]+"
 SHORT_SAVES = re.compile(rf"/api/(?:cancel|adopt|selection)/{_JOB}|/production-history/{_JOB}")
 ONE_IMAGE = re.compile(rf"/api/edit/{_JOB}")
+# 更新を待つ間に、同時に受け持つ手直しの数（全員の合計）。限らないと、別の種類の作り直しを30件まとめて頼まれた時に、
+# 生成が終わった後もその全部を待つことになり、更新もほかの人の新しい生成も始まらなかった（2026-12-24）
+EDITS_WHILE_WAITING = 4
+EDITS_MESSAGE = (f"更新を待っている間は、手直しを{EDITS_WHILE_WAITING}件ずつ受け付けています。"
+                 "いま頼んである手直しが終わってから、もう一度押してください。")
 
 
 def signature(secret, timestamp, body):
@@ -52,14 +57,14 @@ def call_hook(url):
 
 class DeployGuard:
     def __init__(self, application, root, secret, commit, instance, jobs_busy,
-                 hook="", clock=time.time, trigger=call_hook, generating=lambda: False):
+                 hook="", clock=time.time, trigger=call_hook, generating=lambda: False, editing=lambda: 0):
         self.application = application
         self.root = Path(root)
         self.file = self.root / ".deploy-guard.json"
         self.secret, self.commit, self.instance = secret, commit, instance
         self.jobs_busy, self.hook = jobs_busy, hook
         self.clock, self.trigger = clock, trigger
-        self.generating = generating
+        self.generating, self.editing = generating, editing
         self.lock = threading.RLock()
         self.writes = self.background = 0
         with self.lock:
@@ -173,13 +178,17 @@ class DeployGuard:
             except Exception:
                 logging.error("Deployment state check failed; manual inspection required")
 
-    def _may_save(self, state, method, path):
-        """入れ替え待ちの間に受けてよい保存か。1枚の手直しは、一括の生成がまだ続いている間だけ受ける
+    def _refusal(self, state, method, path):
+        """入れ替えのために断る理由。受けてよい保存なら空。1枚の手直しは、一括の生成がまだ続いている間に、数件ずつ受ける
         （どのみち入れ替えは始まらない。生成が終わった後まで受けると、入れ替えがいつまでも始まらない）。
         ログイン・送信元・回の有無は、通した先のアプリが確かめる。"""
-        if state.get("phase") != "waiting" or method != "POST":
-            return False
-        return bool(SHORT_SAVES.fullmatch(path) or (ONE_IMAGE.fullmatch(path) and self.generating()))
+        if state.get("phase") != "waiting":
+            return SEALED_MESSAGE if state.get("phase") == "sealed" else STUCK_MESSAGE
+        if method == "POST" and SHORT_SAVES.fullmatch(path):
+            return ""
+        if method == "POST" and ONE_IMAGE.fullmatch(path) and self.generating():
+            return "" if self.editing() < EDITS_WHILE_WAITING else EDITS_MESSAGE
+        return MESSAGE
 
     @staticmethod
     def response(start, code, data):
@@ -212,10 +221,10 @@ class DeployGuard:
             return self.application(environ, start)
         with self.lock:
             state = self._read()
-            if not self.root.is_dir() or (state and not self._may_save(state, method, path)):
-                message = {"sealed": SEALED_MESSAGE, "error": STUCK_MESSAGE}.get((state or {}).get("phase"), MESSAGE)
+            refusal = self._refusal(state, method, path) if state else "" if self.root.is_dir() else MESSAGE
+            if refusal:
                 return self.response(start, "503 Service Unavailable",
-                                     {"ok": False, "code": "deployment_pending", "error": message})
+                                     {"ok": False, "code": "deployment_pending", "error": refusal})
             self.writes += 1
         def respond():
             result = None
@@ -251,7 +260,8 @@ def install(module, root):
     guard = DeployGuard(module.app, root, os.environ["SECRET_KEY"],
                         os.environ.get("RENDER_GIT_COMMIT", "local"),
                         os.environ.get("RENDER_INSTANCE_ID", f"local-{os.getpid()}"),
-                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""), generating=generating)
+                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""), generating=generating,
+                        editing=image_edit.running_edits)
     module._run_pipeline_thread = guard.background_task(module._run_pipeline_thread)
     if hasattr(module, "_run_missing_thread"):
         module._run_missing_thread = guard.background_task(module._run_missing_thread)

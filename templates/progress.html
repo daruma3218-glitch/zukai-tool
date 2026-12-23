@@ -473,6 +473,8 @@
     let revisionSet = new Set();  // 要修正は手動の印。手直しの完了や採用では解除しない
     let revisionBusy = false, revisionEpoch = 0;
     let editsList = [];           // 手直しの記録（edits.json）
+    let adoptedAt = {};           // 採用したファイル名 → 採用した時刻
+    let versionsEpoch = 0;        // 採用・手直しの返事を受け取るたびに増やす（押す前に頼んだ古い一覧で上書きしない）
     let retentionInfo = null;     // 自動削除の予定
     let lastStructure = '';       // 画像の並び（候補の組）が変わった時だけ全体を描き直す
     let modalState = null;        // {idx, source, shown}
@@ -567,9 +569,22 @@
     function displayFile(item) {
       return item.filename ? chosenVersion(item.filename) || latestVersion(item.filename) : item.filename;
     }
+    // 採用した後に、出来上がったか失敗した手直しか。前からある版と見比べて選んだ時は、もう分かっている事なので知らせない
+    function sinceAdopted(item, edit) {
+      const chosenAt = adoptedVersionsOf(item.filename).map(f => adoptedAt[f] || '').sort().pop() || '';
+      return (edit.finished_at || edit.created_at || '') >= chosenAt;
+    }
     // 採用した後に直した版があり、まだ採用していない
     function hasNewerVersion(item) {
-      return isAdopted(item) && !adoptedSet.has(latestVersion(item.filename));
+      if (!isAdopted(item)) return false;
+      const latest = editsFor(item.filename).filter(e => e.status === 'ok').pop();
+      return !!latest && !adoptedSet.has(latest.output) && sinceAdopted(item, latest);
+    }
+    // 最後に頼んだ手直しができなかった（採用した後の物なら、採用済みでも知らせる）
+    function lastEditFailed(item) {
+      const edits = item.filename ? editsFor(item.filename) : [];
+      const last = edits[edits.length - 1];
+      return !!last && ['failed', 'interrupted'].includes(last.status) && (!isAdopted(item) || sinceAdopted(item, last));
     }
     // その版の種類。別の種類で作り直した版（と、それを直した版）なら、その作り直しの記録を返す
     function retypeOf(filename, output) {
@@ -601,7 +616,8 @@
     function cardSignature(item) {
       const edits = item.filename ? editsFor(item.filename).map(e => e.status).join('') : '';
       const notice = retypeNotice && retypeNotice.idx === item.index ? retypeNotice.message : '';
-      const versions = item.filename ? `${displayFile(item)}|${adoptedVersionsOf(item.filename).length}` : '';
+      const versions = item.filename
+        ? `${displayFile(item)}|${adoptedVersionsOf(item.filename).length}|${hasNewerVersion(item)}|${lastEditFailed(item)}` : '';
       return `${item.status}|${item.filename || ''}|${versions}|${edits}|${revisionSet.has(item.filename)}|${revisionBusy}|${notice}|${item.error || ''}`;
     }
 
@@ -832,7 +848,7 @@
       const adoptBtn = status === 'ok' && filename
         ? `<button type="button" aria-label="${escapeHtml(number)} の採用" aria-pressed="${adopted}" title="採用する（もう一度押すと取り消し）" onclick="event.stopPropagation(); toggleCardAdopted(${idx})" class="figure-star">${adopted ? '★' : '☆'}</button>` : '';
       const doneEdits = edits.filter(e => e.status === 'ok').length;
-      const editFailed = !running && !adopted && edits.length > 0 && ['failed', 'interrupted'].includes(edits[edits.length - 1].status);
+      const editFailed = !running && lastEditFailed(item);
       const editBadge = (running
         ? `<span class="figure-version bg-yellow-100 text-amber-900">${active.some(e => e.action === 'retype') ? '作り直し中' : '直し中'}</span>`
         : doneEdits ? `<span class="figure-version bg-purple-100 text-purple-900">直し${doneEdits}</span>` : '')
@@ -1045,13 +1061,37 @@
       els.retentionNote.classList.toggle('hidden', false);
     }
 
-    async function postJson(url, body) {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                     body: JSON.stringify(body) });
+    // サーバーへ送る。ログイン切れは別の画面への転送で返ってくるので、たどらずに見分ける（たどると、通信切れと区別できない）
+    async function ask(url, options = {}) {
+      let res;
+      try { res = await fetch(url, { redirect: 'manual', ...options }); }
+      catch (e) { throw new Error('通信が途切れました。つながっていることを確かめて、もう一度押してください。'); }
+      if (res.type === 'opaqueredirect') {
+        throw new Error('ログインが切れました。別のタブで図解スタジオを開いてログインし、この画面に戻って、もう一度押してください。');
+      }
       let data = {};
       try { data = await res.json(); } catch (e) {}
+      return { res, data };
+    }
+    function askSave(url, body, headers = {}) {
+      return ask(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    }
+    async function postJson(url, body) {
+      const { res, data } = await askSave(url, body);
       if (!res.ok) throw new Error(data.error || `エラー（${res.status}）`);
       return data;
+    }
+    // 採用と手直しの一覧は、いつも一緒に入れ替える。片方だけ新しいと、ほかの人が直して採用した版を見落とす
+    function takeVersions(data) {
+      if (data.adopted) adoptedSet = new Set(data.adopted);
+      if (data.adopted_at) adoptedAt = data.adopted_at;
+      if (data.edits) editsList = data.edits;
+    }
+    function savedVersions(data) {
+      versionsEpoch++;
+      takeVersions(data);
+      updateDownload();
+      scheduleEditPoll();
     }
 
     function updateJobControls() {
@@ -1086,8 +1126,7 @@
 
     async function loadRetryPlan() {
       retryPlan = null;
-      const res = await fetch(`/api/retry-missing/${JOB_ID}`);
-      const data = await res.json();
+      const { res, data } = await ask(`/api/retry-missing/${JOB_ID}`);
       if (!res.ok || typeof data.enabled !== 'boolean') throw new Error(data.error || '再生成の対象を確認できませんでした。もう一度ボタンを押してください。');
       retryPlan = data.enabled ? data : null;
       // A terminal status may arrive just before the background thread releases ownership.
@@ -1142,11 +1181,7 @@
       els.retryError.classList.toggle('hidden', true);
       let accepted = false;
       try {
-        const res = await fetch(`/api/retry-missing/${JOB_ID}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '{{ cancel_csrf }}' },
-          body: JSON.stringify({plan_token: retryPlan.plan_token})
-        });
-        const data = await res.json();
+        const { res, data } = await askSave(`/api/retry-missing/${JOB_ID}`, { plan_token: retryPlan.plan_token }, { 'X-CSRF-Token': '{{ cancel_csrf }}' });
         if (!res.ok || !data.run_id) throw new Error(data.error || data.reason || '再生成の開始を確認できませんでした。画面を再読み込みして状況をご確認ください。');
         accepted = true;
         window.location.reload();
@@ -1175,11 +1210,7 @@
       els.cancelError.classList.toggle('hidden', true);
       updateJobControls();
       try {
-        const res = await fetch(`/api/cancel/${JOB_ID}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '{{ cancel_csrf }}' }, body: '{}'
-        });
-        let data = {};
-        try { data = await res.json(); } catch (e) {}
+        const { res, data } = await askSave(`/api/cancel/${JOB_ID}`, {}, { 'X-CSRF-Token': '{{ cancel_csrf }}' });
         if (!res.ok || !data.status) throw new Error(data.error || '中止を確認できませんでした。ログイン状態や通信を確認して、もう一度押してください。');
         if (!terminalStatuses.has(jobStatus) || terminalStatuses.has(data.status)) jobStatus = data.status;
         await pollStatus();
@@ -1194,10 +1225,8 @@
     }
 
     async function setAdopted(filename, adopted, group) {
-      const data = await postJson(`/api/adopt/${JOB_ID}`, { filename, adopted, group });
-      adoptedSet = new Set(data.adopted || []);
+      savedVersions(await postJson(`/api/adopt/${JOB_ID}`, { filename, adopted, group }));
       rebuildGrid(Object.values(knownItems));
-      updateDownload();
       updateRetention();
       if (modalState) renderModal();
     }
@@ -1214,12 +1243,8 @@
       rebuildGrid(Object.values(knownItems));
       if (modalState) renderModal();
       try {
-        const res = await fetch(`/api/selection/${JOB_ID}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '{{ cancel_csrf }}' },
-          body: JSON.stringify({ filename: item.filename, needed: !revisionSet.has(item.filename) })
-        });
-        let data = {};
-        try { data = await res.json(); } catch (e) {}
+        const { res, data } = await askSave(`/api/selection/${JOB_ID}`,
+          { filename: item.filename, needed: !revisionSet.has(item.filename) }, { 'X-CSRF-Token': '{{ cancel_csrf }}' });
         if (!res.ok || !Array.isArray(data.needs_revision)) throw new Error(data.error || '要修正の印を保存できませんでした。もう一度お試しください。');
         revisionSet = new Set(data.needs_revision);
         updateReviewGuide();
@@ -1276,7 +1301,7 @@
       retypeNotice = null;
       try {
         const data = await postJson(`/api/edit/${JOB_ID}`, { source: item.filename, action: 'retype', target_type: target });
-        editsList = data.edits || editsList;
+        savedVersions(data);
         if (modalState && modalState.idx === idx && data.edit) modalState.pending = data.edit.output;
       } catch (e) {
         retypeNotice = { idx, message: e.message };
@@ -1368,7 +1393,8 @@
 
     async function pollStatus() {
       try {
-        const res = await fetch(`/api/status/${JOB_ID}`);
+        const res = await fetch(`/api/status/${JOB_ID}`, { redirect: 'manual' });
+        if (res.type === 'opaqueredirect') { connectionProblem(401); return; }
         // ログイン切れは /login の HTML へ転送される。届いた物が JSON でなければ切れたとみなす
         const contentType = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : 'application/json';
         const isJson = !contentType || contentType.includes('json');
@@ -1393,6 +1419,7 @@
         if (state.title) els.jobTitle.textContent = state.title;
         else if (state.status === 'cancelled') els.jobTitle.textContent = '中止したジョブ';
         else if (state.status === 'interrupted') els.jobTitle.textContent = '中断したジョブ';
+        else if (state.status === 'error') els.jobTitle.textContent = '途中で止まったジョブ';
         document.title = `${state.status === 'interrupted' ? '中断' : state.status === 'error' ? 'エラー' : state.status === 'cancelled' ? '中止済み' : state.status === 'cancelling' ? '中止処理中' : state.status === 'completed' ? '生成完了' : '生成中'} - 図解スタジオ`;
 
         // ステータスバッジ
@@ -1425,15 +1452,14 @@
 
     async function pollItems() {
       try {
-        const requestedRevision = revisionEpoch;
+        const requestedRevision = revisionEpoch, requestedVersions = versionsEpoch;
         const res = await fetch(`/api/items/${JOB_ID}`);
         if (!res.ok) return;
         const data = await res.json();
         const items = data.items || [];
         availableImages = data.available_images ?? items.filter(i => i.status === 'ok' && i.filename).length;
-        adoptedSet = new Set(data.adopted || []);
+        if (requestedVersions === versionsEpoch) takeVersions(data);
         if (!revisionBusy && requestedRevision === revisionEpoch) revisionSet = new Set(data.needs_revision || []);
-        editsList = data.edits || [];
         retentionInfo = data.retention || null;
         // 全体の採用数・ZIP対象は絞り込まない。
         knownItems = {};
@@ -1682,7 +1708,7 @@
       try {
         const data = await postJson(`/api/edit/${JOB_ID}`, { source: failed.source, action: failed.action,
           instruction: failed.instruction || '', target_type: failed.target_type || '' });
-        editsList = data.edits || editsList;
+        savedVersions(data);
         if (modalState && modalState.source === source && data.edit) modalState.pending = data.edit.output;
       } catch (e) {
         editError(e.message);
@@ -1716,7 +1742,7 @@
       status.className = 'text-xs mt-1';
       try {
         const data = await postJson(`/api/edit/${JOB_ID}`, { source: requestedShown, action, instruction });
-        editsList = data.edits || editsList;
+        savedVersions(data);
         if (action === 'instruct' && (modalDrafts.get(requestedSource) || '').trim() === instruction) {
           modalDrafts.delete(requestedSource);
         }
@@ -1758,6 +1784,13 @@
         if (e.key === 'ArrowLeft') { e.preventDefault(); moveModal(-1); }
         if (e.key === 'ArrowRight') { e.preventDefault(); moveModal(1); }
       }
+    });
+
+    // 終わった回は、ふだん一覧を取り直さない。ほかの画面から戻った時だけ、ほかの人の採用と手直しを取り直す
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden || !stopped) return;
+      await pollItems();
+      if (modalState) renderModal();
     });
 
     // ポーリング開始

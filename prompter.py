@@ -235,14 +235,15 @@ JSON配列のみで返すこと（マークダウン禁止）:
     prompts = parse_json_array(result)
 
     # 入力の excerpt 情報をマージ（プロンプト生成側で抜けても保持）
-    # 地図の項目は prompt の代わりに map_spec だけを返すことがある。
-    prompts_by_index = {p.get("index"): p for p in prompts
-                        if isinstance(p, dict) and (p.get("prompt") or p.get("map_spec") or p.get("variants"))}
+    types = {ex.get("index"): ex.get("type") for ex in excerpts_batch}
+    prompts_by_index = {_number(p.get("index")): p for p in prompts
+                        if isinstance(p, dict) and _drawable(p, types.get(_number(p.get("index"))), map_mode)}
     merged = []
     for ex in excerpts_batch:
         idx = ex.get("index")
         if idx in prompts_by_index:
             p = prompts_by_index[idx]
+            p["index"] = idx
             # 入力フィールドで補完（allowed_terms は入力側を必ず優先 = ハルシネーション排除）
             p.setdefault("section", ex.get("section", ""))
             p.setdefault("excerpt", ex.get("excerpt", ""))
@@ -268,9 +269,34 @@ JSON配列のみで返すこと（マークダウン禁止）:
     return merged
 
 
+def _number(value):
+    """項目の番号。AI が "1" のように文字で返しても、番号として読む（読めなければ None）。"""
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _drawable(design: dict, kind, map_mode: str) -> bool:
+    """返ってきた設計に、描ける指示が入っているか。指示が空の物は、返っていないのと同じに扱って頼み直す。
+    地図データで描く地図の項目・案だけは、英文ではなく map_spec が要る。"""
+    variants = design.get("variants")
+    for one in [design, *(variants if isinstance(variants, list) else [])]:
+        if not isinstance(one, dict):
+            continue
+        if map_mode == "data" and (one.get("type") or design.get("type") or kind) == "map":
+            ready = one.get("map_spec")
+        else:
+            ready = isinstance(one.get("prompt"), str) and one["prompt"].strip()
+        if ready:
+            return True
+    return False
+
+
 def _simple_design(ex: dict, no_text_mode: bool) -> dict:
     """設計が返らなかった1件の、抜粋だけの簡単な指示（テキストなし安全モード）。"""
     t = ex.get("type", "illustration")
+    if t == "map":  # どの国・どの地点かの指定が無いので、地図は描けない。代わりの種類で描く
+        t = ex.get("map_alt") or "illustration"
     return {
         "index": ex.get("index"),
         "prompt": (

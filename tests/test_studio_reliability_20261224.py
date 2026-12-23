@@ -6,9 +6,12 @@
 import base64
 import errno
 import io
+import json
 import shutil
 import threading
+import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -23,6 +26,7 @@ import image_errors
 import image_resources
 import pipeline
 import prompter
+import retention
 import storage_space
 from job_control import JobCancelled
 from subscription_runtime import SubscriptionUnavailable
@@ -151,6 +155,48 @@ def test_disk_filling_up_midway_asks_once_and_keeps_the_rest_for_later(studio, m
     assert "空きが足りず" in items[1]["error"]
 
 
+def test_a_stopped_job_still_says_what_it_was_and_how_far_it_got(studio, monkeypatch):
+    """題も枚数も無いと、作成画面の履歴にも、生成の画面にも、「エラー」としか出ない。"""
+    raw = io.BytesIO()
+    Image.new("RGB", (160, 90), "white").save(raw, format="PNG")
+    whole = Image.Image.save
+
+    def draw(output, attempt):
+        if output.name == "diagram_003.png":
+            full_disk(monkeypatch)
+        generator._save_as_16_9(raw.getvalue(), output)
+        return True, ""
+    monkeypatch.setattr(pipeline, "analyze_manuscript", lambda *a, **k: {"title": "電気代の行方"})
+    studio.use(draw)
+    job_id, state, _ = studio.finished(studio.start())
+    monkeypatch.setattr(Image.Image, "save", whole)
+    assert (state["status"], state["title"]) == ("error", "電気代の行方")
+    assert (state["succeeded"], state["failed"], state["target_count"]) == (2, 0, 5)
+    row = studio.client.get("/").get_data(as_text=True).split(f'href="/progress/{job_id}"')[1].split("</a>")[0]
+    assert "電気代の行方" in row and "エラー・2枚保存" in row
+    assert not (studio.root / job_id / "manifest.json").exists()  # 終わった回の目録は、終わった回だけが持つ
+    studio.client.post(f"/api/adopt/{job_id}", json={"filename": "diagram_001.png", "adopted": True, "group": 1})
+    saved_zip = studio.client.get(f"/download-adopted/{job_id}")
+    assert "電気代の行方" in unquote(saved_zip.headers["Content-Disposition"])
+    assert zipfile.ZipFile(io.BytesIO(saved_zip.data)).namelist()
+
+
+def test_the_title_is_shown_while_the_job_is_still_running(studio, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "extract_visual_points",
+                        lambda *a, **k: (seen.append([s.get("title") for s in service._jobs.values()]), rows(5))[1])
+    studio.finished(studio.start())
+    assert seen == [["確認"]]
+
+
+def test_an_older_job_without_a_title_uses_the_analysis(client, tmp_path):
+    root = tmp_path / JOB
+    save_json(root / "job.json", {"status": "error", "message": "止まりました"})
+    save_json(root / "analysis.json", {"title": "前に止まった回"})
+    assert client.get(f"/api/status/{JOB}").json["title"] == "前に止まった回"
+    assert "前に止まった回" in client.get("/").get_data(as_text=True)
+
+
 def test_shortage_keeps_a_reserve(tmp_path, monkeypatch):
     free_space(monkeypatch, 64 + 2 * 5)
     assert storage_space.shortage(tmp_path, 5) == ""
@@ -232,7 +278,7 @@ def test_nothing_drawn_is_an_error_with_the_reason(studio):
     studio.use(lambda output, attempt: (False, "insufficient_quota: " + QUOTA))
     job_id, state, items = studio.finished(studio.start())
     assert state["status"] == "error"
-    assert "1枚も作れませんでした" in state["message"] and "利用枠（料金）の上限" in state["message"]
+    assert "1枚も作れませんでした" in state["message"] and "利用の上限（料金か1日の回数）" in state["message"]
     assert "Error code" not in state["message"]
     plan = studio.client.get(f"/api/retry-missing/{job_id}").json
     assert plan["enabled"] and plan["count"] == 5
@@ -248,6 +294,8 @@ def test_screen_shows_plain_words_and_keeps_the_original(studio):
 
 @pytest.mark.parametrize("raw,expected", [
     (BUSY, "混み合っている"), (QUOTA, "料金"), (POLICY, "安全の決まり"), ("invalid API key: x", "設定"),
+    ("429 RESOURCE_EXHAUSTED: Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel", "1日の回数"),
+    ("429 RESOURCE_EXHAUSTED: Your prepayment credits are depleted", "料金"),
     ("HTTPSConnectionPool: Read timed out", "時間内"), ("no image in response", "絵を返しませんでした"),
     ("Error code: 503 - overloaded", "通信が途切れました"), ("something odd", "もう一度"),
     ("左右反転に失敗: cannot identify image file", "左右反転できませんでした"), ("画像の保存先を確認できません", "画像の保存先を確認できません")])
@@ -298,6 +346,42 @@ def test_mostly_missing_designs_stop_before_the_image_ai(studio, monkeypatch):
     assert studio.calls == []
 
 
+def test_numbers_returned_as_text_still_match_their_items(monkeypatch):
+    """AI が "1" のように文字で返すと、全部の設計を捨てて、抜粋だけの簡単な指示で描いていた。"""
+    asked = Mock(return_value='[{"index": "1", "prompt": "designed 1"}, {"index": " 2 ", "prompt": "designed 2"}]')
+    monkeypatch.setattr(prompter, "claude_query", asked)
+    result = prompter.generate_all_prompts(object(), rows(2), "題", max_workers=1)
+    assert [(r["index"], r["prompt"]) for r in result] == [(1, "designed 1"), (2, "designed 2")]
+    assert asked.call_count == 1
+
+
+@pytest.mark.parametrize("empty", ['"prompt": ""', '"prompt": "  "', '"prompt": null', '"variants": [{"variant": "a", "prompt": ""}]', '"variants": {}'])
+def test_an_empty_design_is_asked_once_more(monkeypatch, empty):
+    replies = iter([f'[{{"index": 1, {empty}}}, {{"index": 2, "prompt": "designed 2"}}]', design_reply([1])])
+    asked = Mock(side_effect=lambda *a, **k: next(replies))
+    monkeypatch.setattr(prompter, "claude_query", asked)
+    result = prompter.generate_all_prompts(object(), rows(2), "題", max_workers=1)
+    assert asked.call_count == 2
+    assert [r["prompt"] for r in result] == ["designed 1", "designed 2"]
+
+
+def test_a_map_from_data_needs_a_map_spec(monkeypatch):
+    """実データの地図は、英文の指示では描けない。国の指定が返らなければ頼み直し、それでも無ければ別の種類で描く。"""
+    figure, item = rows(2)
+    item["type"] = "map"
+    english = '[{"index": 1, "prompt": "designed 1"}, {"index": 2, "type": "map", "prompt": "a map of Japan"}]'
+    spec = '[{"index": 2, "type": "map", "map_spec": {"focus": ["JPN"]}}]'
+
+    def design(place, *replies):
+        monkeypatch.setattr(prompter, "claude_query", Mock(side_effect=replies))
+        return prompter.generate_all_prompts(object(), [figure, place], "題", max_workers=1, map_mode="data")[1]
+    drawn = design(item, english, spec)
+    assert drawn["map_spec"] == {"focus": ["JPN"]} and not drawn.get("fallback")
+    for alternative, expected in [("diagram", "diagram"), (None, "illustration")]:
+        other = design({**item, **({"map_alt": alternative} if alternative else {})}, english, "[]")
+        assert other["fallback"] and other["type"] == expected
+
+
 def extract(monkeypatch, *replies, target=6):
     queue = iter(replies)
 
@@ -317,6 +401,20 @@ def points(*numbers):
 def test_extraction_continues_when_only_the_supplement_fails(monkeypatch):
     found = extract(monkeypatch, points(1, 2, 3), SubscriptionUnavailable("busy"))
     assert [f["excerpt"] for f in found] == ["抜粋1", "抜粋2", "抜粋3"]  # 題名だけの項目で埋めない
+
+
+def test_extraction_stops_when_less_than_half_was_found_and_the_ai_is_gone(monkeypatch):
+    with pytest.raises(SubscriptionUnavailable):
+        extract(monkeypatch, points(1, 2), SubscriptionUnavailable("offline"))
+    found = extract(monkeypatch, points(1, 2), "[]", "[]", "[]")  # AI は答えていて、原稿にこれだけしか無い
+    assert len(found) == 2
+
+
+def test_the_ending_tells_when_fewer_points_were_found_than_asked(studio):
+    _, state, _ = studio.finished(studio.start(target_count="20"))
+    assert "成功 5 / 5 枚。頼んだ20箇所のうち、原稿から抜き出せたのは5箇所でした。" in state["message"]
+    _, state, _ = studio.finished(studio.start())
+    assert state["status"] == "completed" and "頼んだ" not in state["message"]
 
 
 def test_extraction_with_nothing_usable_stops(monkeypatch):
@@ -367,6 +465,17 @@ def test_a_stopped_job_is_not_reopened(client, tmp_path, monkeypatch, status):
     service._jobs.clear()
     save_json(tmp_path / first / "job.json", {**load_json(tmp_path / first / "job.json"), "status": status})
     assert start(client, start_key="same-key-0001").json["job_id"] != first
+
+
+def test_a_job_whose_record_was_never_written_is_not_reopened(client, tmp_path, monkeypatch):
+    """回の記録だけ書けずに断られた後、同じ番号で押すと、始まっていない回の画面が開いていた。"""
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+    use_threads(monkeypatch, service, Parked)
+    first = start(client, start_key="same-key-0001").json["job_id"]
+    service._jobs.clear()
+    (tmp_path / first / "job.json").unlink()
+    again = start(client, start_key="same-key-0001").json
+    assert again["job_id"] != first and not again.get("repeated")
 
 
 def test_the_same_request_in_flight_is_not_started_twice(client, tmp_path, monkeypatch):
@@ -424,6 +533,45 @@ def test_adoption_waits_out_a_moment_of_unreadable_storage(client, saved, monkey
         return real(self, *args, **kwargs)
     monkeypatch.setattr(Path, "read_text", read)
     assert sorted(adopt(client, "diagram_002.png").json["adopted"]) == ["diagram_001.png", "diagram_002.png"]
+
+
+def test_adoption_and_edits_always_arrive_together(client, saved):
+    """採用だけを返すと、ほかの人が直してその版を採用したことを、画面が知らないままになる。"""
+    first = client.post(f"/api/edit/{JOB}", json={"source": "diagram_001.png", "action": "flip"}).json
+    assert first["adopted"] == [] and [e["output"] for e in first["edits"]] == ["diagram_001__e1.png"]
+    adopt(client, "diagram_001__e1.png")
+    answer = adopt(client, "diagram_002.png").json
+    assert answer["adopted"] == ["diagram_001__e1.png", "diagram_002.png"]
+    assert [e["output"] for e in answer["edits"]] == ["diagram_001__e1.png"]
+    assert sorted(answer["adopted_at"]) == answer["adopted"]
+    assert answer["adopted_at"]["diagram_001__e1.png"] >= answer["edits"][0]["finished_at"]
+    assert client.get(f"/api/edits/{JOB}").json == answer
+    shown = client.get(f"/api/items/{JOB}").json
+    assert {key: shown[key] for key in answer} == answer
+
+
+@pytest.mark.parametrize("broken", ['{"version": 1, "edits": ["x", null, 3]}', '{"version": 1, "edits": {"a": 1}}',
+                                    '{"version": 1, "edits": null}', '{"edits": [[]]}', "[1]", '"x"'])
+def test_a_broken_edit_record_does_not_close_the_list(client, saved, broken):
+    (saved / "edits.json").write_text(broken, encoding="utf-8")
+    assert client.get(f"/api/items/{JOB}").json["edits"] == []
+    assert client.get(f"/api/edits/{JOB}").json["edits"] == []
+    assert adopt(client, "diagram_001.png").status_code == 200
+
+
+def test_a_click_waits_for_another_persons_save(client, saved):
+    """鍵は全部の回で1つ。同じ瞬間に当たっただけで「保存データの整理中です」と断られていた。"""
+    with client.session_transaction() as session:
+        session.update(authenticated=True, cancel_csrf="fixture-csrf")
+    for send in (lambda: client.post(f"/api/selection/{JOB}", json={"filename": "diagram_001.png", "needed": True},
+                                     headers={"X-CSRF-Token": "fixture-csrf"}),
+                 lambda: client.post(f"/api/edit/{JOB}", json={"source": "diagram_001.png", "action": "flip"})):
+        lock = retention._acquire_lock(saved.parent)
+        threading.Timer(0.3, lock.unlink).start()
+        assert send().status_code == 200
+    held = retention._acquire_lock(saved.parent)
+    assert retention.wait_lock(saved.parent, 0.1) is None  # 整理が続いている間は、待ち続けずに断る
+    held.unlink()
 
 
 def test_flip_answers_at_once_even_when_every_slot_is_taken(client, saved):

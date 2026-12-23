@@ -236,6 +236,7 @@ def recover_interrupted_edits(job_dir: Path) -> int:
 def load_edits(job_dir: Path) -> list:
     data = _read(Path(job_dir) / EDITS_NAME, {"version": 1, "edits": []})
     edits = data.get("edits", []) if isinstance(data, dict) else []
+    edits = [entry for entry in edits if isinstance(entry, dict)] if isinstance(edits, list) else []
     _settle(edits)
     return edits
 
@@ -244,6 +245,13 @@ def load_adoption(job_dir: Path) -> dict:
     data = _read(Path(job_dir) / ADOPTION_NAME, {"version": 1, "adopted": {}})
     adopted = data.get("adopted", {}) if isinstance(data, dict) else {}
     return adopted if isinstance(adopted, dict) else {}
+
+
+def adoption_view(table: dict) -> dict:
+    """画面へ渡す採用の一覧と、採用した時刻。時刻は、採用の後に出来た版・失敗した直しだけを知らせるのに使う。"""
+    return {"adopted": sorted(table),
+            "adopted_at": {name: entry["at"] for name, entry in table.items()
+                           if isinstance(entry, dict) and isinstance(entry.get("at"), str)}}
 
 
 def load_revision_marks(job_dir: Path) -> dict:
@@ -259,7 +267,7 @@ def set_revision_needed(job_dir: Path, filename: str, needed: bool) -> dict:
             or is_edit_file(filename) or not isinstance(needed, bool)):
         raise EditError("要修正の指定が不正です")
     # Keep retention from removing a candidate during this small metadata write.
-    cleanup_lock = retention._acquire_lock(job_dir.parent)
+    cleanup_lock = retention.wait_lock(job_dir.parent)
     if cleanup_lock is None:
         raise TimeoutError("保存画像を整理中です。少し待ってからやり直してください。")
     try:
@@ -386,7 +394,7 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
         edits.append(entry)
         return dict(entry)
 
-    cleanup_lock = retention._acquire_lock(job_dir.parent)
+    cleanup_lock = retention.wait_lock(job_dir.parent)
     if cleanup_lock is None:
         raise EditError("保存データの整理中です。少し待ってからもう一度お試しください。")
     try:
@@ -424,7 +432,7 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
                     return dict(e)
             return None
         try:
-            result = _update(job_dir, EDITS_NAME, {"version": 1, "edits": []}, change)
+            result = _update(job_dir, EDITS_NAME, {"version": 1, "edits": []}, change) or {**entry, **ending}
         except Exception as exc:
             _ENDED[entry["id"]] = ending
             print(f"  [warn] 手直しの終わりの記録を保存できませんでした: {type(exc).__name__}", flush=True)

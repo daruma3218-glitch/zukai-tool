@@ -308,7 +308,7 @@ JSON配列のみで返すこと:
         except RequestCancelled:
             raise
         except Exception as exc:
-            if not excerpts:
+            if len(excerpts) * 2 < target_count:  # 半分も無いまま描き始めると、頼んだ物と違う回ができて画像代だけかかる
                 raise
             log("warn", f"補充の依頼が返りませんでした。抜き出せた {len(excerpts)} 個で続けます", str(exc)[:200])
             break

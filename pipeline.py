@@ -60,6 +60,7 @@ class DiagramPipeline:
         candidate_mode: str = "single",
         map_mode: str = "ai",
         cancel_check=None,
+        title_callback: Optional[Callable] = None,
     ):
         self.candidate_mode = candidate_mode if candidate_mode in CANDIDATE_MODES else "single"
         self.map_mode = map_mode if map_mode in MAP_MODES else "ai"
@@ -77,6 +78,7 @@ class DiagramPipeline:
         self.progress_callback = progress_callback or (lambda phase, msg, pct: None)
         self.log_callback = log_callback or (lambda *a, **kw: None)
         self.item_callback = item_callback or (lambda info: None)
+        self.title_callback = title_callback or (lambda title: None)
 
         # ジョブ用ディレクトリ
         self.images_dir = self.output_dir / "images"
@@ -191,6 +193,10 @@ class DiagramPipeline:
             f"キーワード {len(keywords)}個 / セクション {len(sections)}個",
         )
         save_json(self.output_dir / "analysis.json", analysis)
+        try:
+            self.title_callback(title)
+        except Exception:
+            pass
         self._progress(1, f"分析完了: {title}", 8)
 
         # Phase 1b: 視覚化ポイント抽出

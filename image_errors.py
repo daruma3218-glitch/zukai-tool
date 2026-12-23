@@ -8,7 +8,7 @@ import re
 
 GENERIC = "画像を作れませんでした。もう一度お試しください。"
 _JAPANESE = re.compile(r"[ぁ-んァ-ヶ一-龠]")
-_QUOTA = r"insufficient_quota|billing_hard_limit|credit balance"
+_QUOTA = r"insufficient_quota|billing_hard_limit|credit balance|prepay|credits? (?:is|are) depleted|per_?day"
 _SAFETY = r"safety|content policy|moderation|prohibited_content|blocked"
 _BUSY = r"\b429\b|rate.?limit|resource_exhausted|too many requests|exceeded your current quota"
 _SETUP = (r"invalid openai api key|invalid api key|incorrect api key|api key not valid|permission_denied|\b401\b|\b403\b|"
@@ -18,7 +18,7 @@ _EMPTY = r"text only|no image in response|no data in response|neither b64_json"
 _LINK = (r"\b50[0234]\b|unavailable|overloaded|internal error|internal server|connection|disconnected|reset by peer|"
          r"max retries")
 _RULES = [(re.compile(pattern, re.I), message) for pattern, message in (
-    (_QUOTA, "画像AIの利用枠（料金）の上限に達しています。管理者に連絡してください。"),
+    (_QUOTA, "画像AIの利用の上限（料金か1日の回数）に達しています。管理者に連絡してください。"),
     (_BUSY, "画像AIが混み合っているか、利用の上限です。数分おいて、もう一度お試しください。続く時は管理者に連絡してください。"),
     (_SAFETY, "画像AIの安全の決まりに触れたため、描けませんでした。人の名前・事件・暴力などの言い方を避けた別の絵をご検討ください。"),
     (_SETUP, "画像AIの接続の設定に問題があります。管理者に連絡してください。"),
@@ -46,7 +46,7 @@ def plain(raw, fallback=GENERIC):
 
 
 def quota(raw):
-    """料金の上限か。待っても直らないので、頼み直さない。"""
+    """料金か1日の回数の上限か。待っても直らないので、頼み直さない。"""
     return bool(_quota.search(str(raw or "")))
 
 
@@ -81,6 +81,8 @@ def reasons(items, limit=2):
 
 def shown(entry):
     """画面へ渡す画像・手直しの記録。失敗の文だけを言い換え、元の文は error_detail に残す。"""
+    if not isinstance(entry, dict):
+        return entry
     raw = entry.get("error")
     text = plain(raw) if raw else raw
     return entry if text == raw else {**entry, "error": text, "error_detail": raw}

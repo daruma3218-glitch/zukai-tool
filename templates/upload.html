@@ -114,7 +114,7 @@
 
         </section>
         {% endif %}
-        <form id="uploadForm" enctype="multipart/form-data" class="space-y-6">
+        <form id="uploadForm" enctype="multipart/form-data" class="space-y-6" onsubmit="return false">
           {% if material_mode %}<input type="hidden" name="studio_mode" value="diagram">{% endif %}
           <div id="restoreJobNotice" class="hidden p-3 rounded-xl bg-purple-50 text-purple-800 text-sm">
             <p id="restoreJobMessage" role="status"></p>
@@ -445,8 +445,8 @@
                       {% elif job.status == 'cancelling' %}中止処理中
                       {% elif job.status == 'cancelled' %}中止済み・{{ job.succeeded }}枚保存
                       {% elif job.status == 'queued' %}待機中
-                      {% elif job.status == 'error' %}エラー
-                      {% elif job.status == 'interrupted' %}中断
+                      {% elif job.status == 'error' %}エラー{% if job.succeeded %}・{{ job.succeeded }}枚保存{% endif %}
+                      {% elif job.status == 'interrupted' %}中断{% if job.succeeded %}・{{ job.succeeded }}枚保存{% endif %}
                       {% else %}{{ job.status }}{% endif %}
                     </span>
                   </div>
@@ -780,7 +780,7 @@
         restoring = false; updateInputReadiness();
       } catch (e) {
         restoring = false; restoreFailed = true; updateInputReadiness();
-        message.textContent = e.message;
+        message.textContent = e instanceof TypeError ? '通信が途切れました。「もう一度読み込む」を押してください。' : e.message;
         actions.classList.remove('hidden');
       }
     }
@@ -799,13 +799,23 @@
     restoreJobSettings();
 
     // フォーム送信
-    const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
+    // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号。部品が届かなかった時は、番号なしで今までどおり送る
+    const startKeys = window.StartKey ? StartKey.create() : {of: () => '', clear() {}};
+    const START_LABEL = '図解を一気に生成する';
     window.addEventListener('pageshow', e => {
-      if (!e.persisted) return;
-      // 生成の画面から「戻る」で帰ってきた時。次に押すのは新しい回なので、番号を付け直して押せるように戻す
-      startKeys.clear();
-      submitting = false; updateInputReadiness();
-      submitText.textContent = '図解を一気に生成する';
+      if (e.persisted) {  // 生成の画面から「戻る」で、この画面がそのまま戻ってきた。次に押すのは新しい回なので、番号を付け直す
+        startKeys.clear();
+        submitting = false;
+        submitText.textContent = START_LABEL;
+      }
+      // 読み直して戻った時は、ブラウザーが後から原稿と設定を欄へ戻す。押せるか・字数・目安を、欄の中身に合わせ直す
+      countLabel.textContent = targetCount.value;
+      concurrencyLabel.textContent = concurrency.value;
+      applyProvider(checkedValue('provider'));
+      updateEstimate();
+      updateAdvancedSummary();
+      updateSettingsNotice();
+      updateInputReadiness();
     });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -815,24 +825,27 @@
       submitText.textContent = '送信中...';
       saveSettings();
 
+      const notStarted = message => {
+        errorBox.textContent = message;
+        errorBox.classList.remove('hidden');
+        submitting = false; updateInputReadiness();
+        submitText.textContent = START_LABEL;
+      };
       const formData = new FormData(form);
       formData.set('start_key', startKeys.of(formData));
       try {
-        const res = await fetch('/start', { method: 'POST', body: formData });
-        const data = await res.json();
-        if (!res.ok) {
-          errorBox.textContent = data.error || 'エラーが発生しました';
-          errorBox.classList.remove('hidden');
-          submitting = false; updateInputReadiness();
-          submitText.textContent = '図解を一気に生成する';
+        // ログイン切れは別の画面への転送で返ってくる。たどると通信切れと区別できず、押し直しても始まらないのに
+        // 「もう一度押してください」と出し続けていた（2026-12-24）
+        const res = await fetch('/start', { method: 'POST', body: formData, redirect: 'manual' });
+        if (res.type === 'opaqueredirect') {
+          notStarted('ログインが切れています。別のタブでこのページを開いてログインし、ここに戻って、もう一度押してください（入れた原稿は、この画面に残っています）。');
           return;
         }
+        const data = await res.json();
+        if (!res.ok) { notStarted(data.error || 'エラーが発生しました'); return; }
         window.location.href = inMaterials ? '/materials/diagram/jobs/' + encodeURIComponent(data.job_id) : data.redirect;
       } catch (err) {
-        errorBox.textContent = '通信が途切れました。もう一度押してください（すでに始まっていれば、その生成の画面を開きます）。';
-        errorBox.classList.remove('hidden');
-        submitting = false; updateInputReadiness();
-        submitText.textContent = '図解を一気に生成する';
+        notStarted('通信が途切れました。もう一度押してください（すでに始まっていれば、その生成の画面を開きます）。');
       }
     });
   </script>

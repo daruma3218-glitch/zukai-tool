@@ -205,6 +205,17 @@ def _acquire_lock(output_dir: Path) -> Optional[Path]:
         return None
 
 
+def wait_lock(output_dir: Path, seconds: float = 2.0) -> Optional[Path]:
+    """鍵が空くのを少しだけ待つ。鍵は全部の回で1つなので、ほかの人の手直しと同じ瞬間に当たっただけで
+    「保存データの整理中です」と断っていた（2026-12-24）。整理そのものが動いている時は、今までどおり断る。"""
+    deadline = time.monotonic() + seconds
+    while True:
+        lock = _acquire_lock(output_dir)
+        if lock is not None or time.monotonic() > deadline:
+            return lock
+        time.sleep(0.05)
+
+
 def _log(output_dir: Path, entry: dict) -> None:
     try:
         with open(output_dir / LOG_NAME, "a", encoding="utf-8") as handle:

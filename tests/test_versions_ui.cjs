@@ -34,24 +34,29 @@ function page(payload = {}, {states = [{status: 'completed', succeeded: 1, phase
   const root = {addEventListener() {}, Notification};
   root.top = root;
   let state = 0;
+  const page = {title: '', hidden: false, handlers: {}, body: {style: {}}, getElementById: element,
+    addEventListener: (name, run) => { page.handlers[name] = run; }};
   const context = vm.createContext({
     window: root, Notification, console, setTimeout: () => 0, clearTimeout() {}, alert: text => alerts.push(text),
     localStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }},
-    document: {title: '', body: {style: {}}, getElementById: element, addEventListener() {}},
+    document: page,
     fetch: async (url, options = {}) => {
       if (options.method === 'POST') {
         const body = JSON.parse(options.body || '{}');
         posts.push({url, body});
-        const answer = reply ? reply(url, body) : {status: 200, data: {}};
-        return {ok: answer.status < 400, status: answer.status, json: async () => answer.data};
+        const answer = reply ? await reply(url, body) : {status: 200, data: {}};
+        return {ok: answer.status > 0 && answer.status < 400, status: answer.status, type: answer.type || 'basic', json: async () => answer.data};
       }
-      if (url.includes('/api/items/')) return {ok: true, json: async () => ({items: [], ...payload})};
+      if (url.includes('/api/items/')) {
+        const now = typeof payload === 'function' ? await payload() : payload;
+        return {ok: true, json: async () => ({items: [], ...now})};
+      }
       if (url.includes('/api/retry-missing/')) return {ok: true, json: async () => ({enabled: false, code: 'nothing_missing'})};
       return {ok: true, json: async () => states[Math.min(state++, states.length - 1)]};
     },
   });
   vm.runInContext(source, context);
-  return {element, posts, notices, alerts, stored, run: command => vm.runInContext(command, context)};
+  return {element, posts, notices, alerts, stored, page, run: command => vm.runInContext(command, context)};
 }
 function card(p, idx) {
   const grid = p.element('imgGrid').innerHTML, start = grid.indexOf(`id="card-${idx}"`);
@@ -75,13 +80,89 @@ test('直した画像は、一覧に最新の版を出し、☆はその版を�
   assert.doesNotMatch(card(p, 1), /新しい版あり|版を採用/);
 });
 
-test('採用した版があればその版を出し、後から直した版があると知らせる', async () => {
-  const p = page({items: [item], edits: [version(1), version(2)], adopted: ['diagram_001__e1.png']});
+const at = minute => `2026-12-24T10:${String(minute).padStart(2, '0')}:00`;
+
+test('採用した版があればその版を出し、採用の後に出来た版があると知らせる', async () => {
+  const edits = [version(1, {finished_at: at(1)}), version(2, {finished_at: at(5)})];
+  const p = page({items: [item], edits, adopted: ['diagram_001__e1.png'], adopted_at: {'diagram_001__e1.png': at(3)}});
   await p.run('pollItems()');
   assert.equal(shownIn(card(p, 1)), 'diagram_001__e1.png');
   assert.match(card(p, 1), /新しい版あり/);
   p.run('openModal(1)');
   assert.equal(p.run('modalState.shown'), 'diagram_001__e1.png');
+  // 両方が出来てから見比べて選んだ時は、知らせない
+  const chosen = page({items: [item], edits, adopted: ['diagram_001__e1.png'], adopted_at: {'diagram_001__e1.png': at(6)}});
+  await chosen.run('pollItems()');
+  assert.equal(shownIn(card(chosen, 1)), 'diagram_001__e1.png');
+  assert.doesNotMatch(card(chosen, 1), /新しい版あり/);
+});
+
+test('ほかの人が直して採用した版は、自分が別の画像を採用した時にも一緒に届く', async () => {
+  // 終わった回を二人で開いている。相手が1番を直してその版を採用した後に、自分が2番を採用する
+  const both = {adopted: ['diagram_001__e1.png', 'diagram_002.png'], adopted_at: {'diagram_001__e1.png': at(5), 'diagram_002.png': at(6)},
+    edits: [version(1, {finished_at: at(4)})]};
+  const p = page({items: [item, {...item, index: 2, filename: 'diagram_002.png'}], edits: [], adopted: []},
+    {reply: () => ({status: 200, data: both})});
+  await p.run('pollItems()');
+  await p.run('toggleCardAdopted(2)');
+  assert.equal(shownIn(card(p, 1)), 'diagram_001__e1.png');
+  assert.match(card(p, 1), /aria-pressed="true"/);
+  assert.doesNotMatch(card(p, 1), /新しい版あり/);
+  assert.equal(p.element('adoptedLabel').textContent, '採用画像を保存（2枚・ZIP）');
+  p.run('openModal(1)');
+  assert.equal(p.run('modalState.shown'), 'diagram_001__e1.png');
+});
+
+test('手直しを頼んだ返事でも、ほかの人の採用を取り込む', async () => {
+  const p = page({items: [item, {...item, index: 2, filename: 'diagram_002.png'}], edits: [], adopted: []},
+    {reply: () => ({status: 200, data: {edit: version(1, {status: 'queued'}), edits: [version(1, {status: 'queued'})], adopted: ['diagram_002.png'], adopted_at: {'diagram_002.png': at(1)}}})});
+  await p.run('pollItems()');
+  await p.run("retypeImage(1, 'illustration')");
+  assert.match(card(p, 1), /直し中/);
+  assert.match(card(p, 2), /aria-pressed="true"/);
+  assert.equal(p.element('adoptedLabel').textContent, '採用画像を保存（1枚・ZIP）');
+});
+
+test('押す前に頼んだ古い一覧が後から届いても、いま押した☆は戻らない', async () => {
+  let release;
+  const lists = [{items: [item], edits: [], adopted: []}, new Promise(done => { release = done; })];
+  const p = page(() => lists.shift(), {reply: () => ({status: 200, data: {adopted: ['diagram_001.png'], adopted_at: {'diagram_001.png': at(1)}, edits: []}})});
+  await p.run('pollItems()');
+  const slow = p.run('pollItems()');
+  await p.run('toggleCardAdopted(1)');
+  release({items: [item], edits: [], adopted: []});
+  await slow;
+  assert.match(card(p, 1), /aria-pressed="true"/);
+});
+
+test('終わった回は、ほかの画面から戻った時に、ほかの人の採用を取り直す', async () => {
+  const lists = [{items: [item], edits: [], adopted: []}, {items: [item], edits: [], adopted: ['diagram_001.png']}];
+  const p = page(() => lists.shift());
+  await p.run('pollItems()');
+  await p.page.handlers.visibilitychange();  // 作っている間は、いつもの取り直しに任せる
+  assert.equal(lists.length, 1);
+  await p.run('pollStatus()');
+  p.page.hidden = true;
+  await p.page.handlers.visibilitychange();
+  assert.equal(lists.length, 1);
+  p.page.hidden = false;
+  await p.page.handlers.visibilitychange();
+  assert.match(card(p, 1), /aria-pressed="true"/);
+});
+
+test('ログイン切れと通信切れは、次に何をすればよいかを日本語で出す', async () => {
+  const signedOut = page({items: [item], edits: [], adopted: []}, {reply: () => ({status: 0, type: 'opaqueredirect'})});
+  await signedOut.run('pollItems()');
+  await signedOut.run('toggleCardAdopted(1)');
+  assert.match(signedOut.alerts[0], /ログインが切れました。別のタブで/);
+  assert.match(card(signedOut, 1), /aria-pressed="false"/);
+  const offline = page({items: [item], edits: [], adopted: []}, {reply: () => { throw new TypeError('Failed to fetch'); }});
+  await offline.run('pollItems()');
+  await offline.run('toggleCardAdopted(1)');
+  await offline.run('toggleRevision(1)');
+  assert.match(offline.alerts[0], /通信が途切れました/);
+  assert.match(offline.element('selectionError').textContent, /通信が途切れました/);
+  assert.match(card(offline, 1), /要修正にする/);  // 断られた印は付けない
 });
 
 test('直しが失敗した版や作っている途中の版は、一覧に出さない', async () => {
@@ -92,9 +173,9 @@ test('直しが失敗した版や作っている途中の版は、一覧に出�
 });
 
 test('最後に頼んだ直しが失敗したら、一覧の札で分かる', async () => {
-  const failed = version(2, {status: 'failed', error: '混み合っています'});
-  const badges = async (edits, adopted = []) => {
-    const p = page({items: [item], edits, adopted});
+  const failed = version(2, {status: 'failed', error: '混み合っています', finished_at: at(5)});
+  const badges = async (edits, adopted = [], adoptedAt = {}) => {
+    const p = page({items: [item], edits, adopted, adopted_at: adoptedAt});
     await p.run('pollItems()');
     const found = card(p, 1);
     assert.doesNotMatch(found, /直し0/);
@@ -103,7 +184,9 @@ test('最後に頼んだ直しが失敗したら、一覧の札で分かる', as
   assert.deepEqual(await badges([version(1, {status: 'interrupted', error: '再起動しました'})]), ['直しに失敗']);
   assert.deepEqual(await badges([version(1), failed]), ['直し1', '直しに失敗']);
   assert.deepEqual(await badges([failed, version(3)]), ['直し1']);                              // 頼み直して直った
-  assert.deepEqual(await badges([version(1), failed], ['diagram_001__e1.png']), ['直し1']);     // もう選び終えた
+  const e1 = 'diagram_001__e1.png';
+  assert.deepEqual(await badges([version(1), failed], [e1], {[e1]: at(3)}), ['直し1', '直しに失敗']);  // 採用した後に頼んだ直しが失敗した
+  assert.deepEqual(await badges([version(1), failed], [e1], {[e1]: at(6)}), ['直し1']);              // 失敗の後に選び終えた
   assert.deepEqual(await badges([failed, version(3, {status: 'running'})]), ['直し中']);
 });
 
@@ -240,13 +323,70 @@ test('同じ内容の押し直しは同じ番号、違う内容なら別の番�
   assert.notEqual(keys.of(form([['manuscript', '原稿A'], ['target', '20']])), first);
 });
 
-test('開始の画面は番号を付けて送り、戻ってきた時は付け直して押せるように戻す', () => {
+// 作成画面の「図解を一気に生成する」から後ろだけを、本物のまま動かす
+function startPage({answer, StartKey: keys = StartKey} = {}) {
   const html = template('upload.html');
-  assert.match(html, /filename='start_key\.js'/);
-  const submit = html.slice(html.indexOf('const formData = new FormData(form);'));
-  assert.ok(submit.indexOf("formData.set('start_key', startKeys.of(formData))") < submit.indexOf("fetch('/start'"));
-  const back = html.slice(html.indexOf("window.addEventListener('pageshow'"), html.indexOf("form.addEventListener('submit'"));
-  assert.match(back, /if \(!e\.persisted\) return;/);
-  assert.match(back, /startKeys\.clear\(\);/);
-  assert.match(back, /submitting = false; updateInputReadiness\(\);/);
+  const script = html.slice(html.indexOf('    // フォーム送信'), html.lastIndexOf('  </script>'));
+  const posts = [], handlers = {}, refreshed = [];
+  const box = () => ({textContent: '', disabled: false, hidden: true, classList: {add() {}, remove() {}}});
+  const context = vm.createContext({
+    console, TypeError, encodeURIComponent, submitting: false, inMaterials: false,
+    window: {StartKey: keys, location: {href: '/'}, addEventListener: (name, run) => { handlers[name] = run; }},
+    StartKey: keys, form: {addEventListener: (name, run) => { handlers[name] = run; }},
+    FormData: class extends FormData { constructor() { super(); this.set('manuscript_text', context.text); } },
+    fetch: async (url, options) => { posts.push([url, options.body.get('start_key'), options.redirect]); return answer(); },
+    submitBtn: box(), submitText: box(), errorBox: box(), countLabel: box(), concurrencyLabel: box(),
+    targetCount: {value: '80'}, concurrency: {value: '2'}, checkedValue: () => 'gpt-image', saveSettings() {},
+    ...Object.fromEntries(['applyProvider', 'updateEstimate', 'updateAdvancedSummary', 'updateSettingsNotice', 'updateInputReadiness']
+      .map(name => [name, () => refreshed.push(name)])),
+  });
+  context.text = '原稿A';
+  vm.runInContext(script, context);
+  return {posts, refreshed, context, press: () => handlers.submit({preventDefault() {}}), show: persisted => handlers.pageshow({persisted})};
+}
+const accepted = () => ({ok: true, status: 200, type: 'basic', json: async () => ({job_id: 'j', redirect: '/progress/j'})});
+
+test('開始の画面は番号を付けて送り、受け付けた回の画面へ進む', async () => {
+  const p = startPage({answer: accepted});
+  await p.press();
+  assert.equal(p.posts[0][0], '/start');
+  assert.match(p.posts[0][1], /^[\w-]{8,}$/);
+  assert.equal(p.context.window.location.href, '/progress/j');
+});
+
+test('ログイン切れは押し直しを勧めず、通信切れだけ押し直しを勧める。どちらも同じ番号で押し直せる', async () => {
+  const replies = [{ok: false, status: 0, type: 'opaqueredirect', json: async () => { throw new Error('読めない'); }}, null, accepted()];
+  const p = startPage({answer: async () => { const next = replies.shift(); if (!next) throw new TypeError('Failed to fetch'); return next; }});
+  await p.press();
+  assert.match(p.context.errorBox.textContent, /ログインが切れています。別のタブで.*原稿は、この画面に残っています/);
+  assert.doesNotMatch(p.context.errorBox.textContent, /通信/);
+  assert.equal(p.context.submitting, false);
+  await p.press();
+  assert.match(p.context.errorBox.textContent, /通信が途切れました。もう一度押してください/);
+  assert.equal(p.context.window.location.href, '/');
+  await p.press();
+  assert.equal(p.context.window.location.href, '/progress/j');
+  assert.equal(new Set(p.posts.map(post => post[1])).size, 1);
+  assert.deepEqual(p.posts.map(post => post[2]), ['manual', 'manual', 'manual']);
+});
+
+test('番号の部品が届かなくても始められ、原稿がアドレスに付いて送られることは無い', async () => {
+  const p = startPage({answer: accepted, StartKey: null});
+  await p.press();
+  assert.deepEqual(p.posts.map(post => post[1]), ['']);
+  assert.equal(p.context.window.location.href, '/progress/j');
+  assert.match(template('upload.html'), /<form id="uploadForm"[^>]* onsubmit="return false">/);
+});
+
+test('生成の画面から戻った時は、欄に残っている原稿と設定に合わせて押せるようにする', async () => {
+  const p = startPage({answer: accepted});
+  p.show(false);  // 読み直して戻った時（ブラウザーが欄だけを戻す）
+  assert.deepEqual(p.refreshed, ['applyProvider', 'updateEstimate', 'updateAdvancedSummary', 'updateSettingsNotice', 'updateInputReadiness']);
+  assert.equal(p.context.countLabel.textContent, '80');
+  await p.press();
+  assert.equal(p.context.submitting, true);
+  p.show(true);   // 画面がそのまま戻ってきた時は、次は新しい回なので番号も付け直す
+  assert.equal(p.context.submitting, false);
+  await p.press();
+  assert.notEqual(p.posts[0][1], p.posts[1][1]);
 });

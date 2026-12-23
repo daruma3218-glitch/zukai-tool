@@ -32,7 +32,7 @@ from flask import (
     url_for,
 )
 
-from utils import decode_text, load_env, load_json, save_json
+from utils import decode_text, load_env, load_json, save_json, saved_title
 from pipeline import DiagramPipeline
 from job_control import Cancellation, JobCancelled
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
@@ -357,9 +357,8 @@ def _finish_cancelled(job_id):
         failed = sum(i.get("status") == "failed" for i in items)
         cancelled = sum(i.get("status") == "cancelled" for i in items)
         save_json(job_dir / "images_progress.json", {"items": items, "updated_at": datetime.now().isoformat()})
-        analysis = load_json(job_dir / "analysis.json", {})
         manifest = load_json(job_dir / "manifest.json", {})
-        manifest.update(status="cancelled", title=manifest.get("title") or analysis.get("title", job_id),
+        manifest.update(status="cancelled", title=saved_title(job_dir, manifest) or job_id,
                         items=items, succeeded=succeeded, failed=failed, cancelled=cancelled,
                         images_planned=len(items), completed_at=datetime.now().isoformat())
         save_json(job_dir / "manifest.json", manifest)
@@ -367,6 +366,30 @@ def _finish_cancelled(job_id):
                        failed=failed, cancelled=cancelled,
                        message=f"中止しました。完成済み {succeeded}枚は保存されています。")
         _add_log(job_id, "system", f"ジョブを中止（完成済み {succeeded}枚を保持）")
+
+
+def _finish_stopped(job_id: str, message: str):
+    """思わぬ失敗で止まった回。題・できた枚数・予定の枚数を残してから「エラー」にする。
+
+    以前は残しておらず、作成画面の履歴でも生成の画面でも、どの原稿の何枚までできた回か分からなかった（2026-12-24）。
+    枚数を数えられない・書けない時も、止まったことは必ず書く。
+    """
+    kept = {}
+    try:
+        job_dir = OUTPUT_DIR / job_id
+        items = _image_snapshot(job_dir)["items"]
+        title = saved_title(job_dir, _get_job_state(job_id))
+        kept = {"title": title} if title else {}
+        if items:
+            counts = {"succeeded": sum(i.get("status") == "ok" for i in items),
+                      "failed": sum(i.get("status") == "failed" for i in items)}
+            kept.update(counts, target_count=len(items))
+            manifest = load_json(job_dir / "manifest.json", {})
+            if manifest:  # 前に終わりまで進んだ回の「未生成分だけ再生成」。前の枚数のまま残さない
+                save_json(job_dir / "manifest.json", {**manifest, **counts})
+    except Exception as exc:
+        print(f"  [warn] 止まった回の枚数を残せませんでした: {type(exc).__name__}", flush=True)
+    _set_job_state(job_id, status="error", message=message, **kept)
 
 
 def _add_log(job_id: str, category: str, message: str, detail: str = ""):
@@ -523,6 +546,7 @@ def _image_snapshot(result_dir: Path, images=None, *, read_metadata=load_json) -
                 by_index[idx] = item
         item.update(filename=path.name, status="ok", success=True)
     trimmed = result_dir.is_dir() and retention.is_trimmed(result_dir)
+    adoption = image_edit.load_adoption(result_dir)  # 手直しより先に読む（採用した版の記録が必ず一緒に入る）
     edits = image_edit.load_edits(result_dir)
     if trimmed:  # 保存期限の整理後: 残した（採用した）画像と、その版だけを並べる
         items = [item for item in items if item.get("filename") in available]
@@ -530,7 +554,7 @@ def _image_snapshot(result_dir: Path, images=None, *, read_metadata=load_json) -
     snapshot["items"] = sorted(items, key=lambda item: item.get("index", 0))
     snapshot["available_images"] = len(images)
     snapshot["edits"] = edits
-    snapshot["adopted"] = sorted(image_edit.load_adoption(result_dir))
+    snapshot.update(image_edit.adoption_view(adoption))
     snapshot["needs_revision"] = sorted(image_edit.load_revision_marks(result_dir))
     snapshot["retention"] = {"days": 30, "trimmed": trimmed, "expires_at": None, "basis": "published"}
     return snapshot
@@ -609,6 +633,7 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
             candidate_mode=candidate_mode,
             map_mode=map_mode,
             cancel_check=cancellation.check,
+            title_callback=lambda title: _set_job_state(job_id, title=title),
         )
         manifest = pipeline.run()
         cancellation.check()
@@ -617,6 +642,8 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
         message = f"完了: 成功 {manifest['succeeded']} / {planned} 枚"
         if groups != planned:
             message += f"（{groups}箇所の候補）"
+        if groups < target_count:  # 経過の記録を開かないと、頼んだ数より少ないことに気づけなかった（2026-12-24）
+            message += f"。頼んだ{target_count}箇所のうち、原稿から抜き出せたのは{groups}箇所でした。"
         nothing = bool(planned) and not manifest.get("succeeded")
         if nothing:  # 1枚も無いのに「完了」と知らせない
             message = "画像を1枚も作れませんでした。設計は残っているので、「未生成分だけ再生成」で続きから作れます。"
@@ -643,7 +670,7 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
             if cancellation.requested():
                 _finish_cancelled(job_id)
             else:
-                _set_job_state(job_id, status="error", message=image_errors.run_message(e), percent=0)
+                _finish_stopped(job_id, image_errors.run_message(e))
                 _add_log(job_id, "error", "パイプライン実行エラー", str(e)[:300])
     finally:
         _release_job_resources(job_id, "generation")
@@ -684,7 +711,7 @@ def index():
             past_jobs.append({
                 "id": d.name,
                 "card": job_card,
-                "title": manifest.get("title", job_state.get("title", d.name)),
+                "title": saved_title(d, manifest, job_state) or d.name,
                 "status": job_state.get("status", "unknown"),
                 "succeeded": manifest.get("succeeded", job_state.get("succeeded", 0)),
                 # 候補モードは「箇所数」ではなく予定の枚数と比べる（19/10 ではなく 19/20）
@@ -740,8 +767,8 @@ def start_job():
     with _STARTED_LOCK:
         known = _STARTED[key] if key in _STARTED else _started_job(key)
         if known and (_job_dir_for(known) is None
-                      or _get_job_state(known).get("status") in {"error", "cancelled", "interrupted"}):
-            _STARTED.pop(key, None)  # もう無い回・止まった回は開かず、新しく始める
+                      or _get_job_state(known).get("status") in {None, "error", "cancelled", "interrupted"}):
+            _STARTED.pop(key, None)  # もう無い回・始まらなかった回・止まった回は開かず、新しく始める
             known = ""
         if known:
             return jsonify(job_id=known, redirect=f"/progress/{known}", repeated=True)
@@ -967,7 +994,7 @@ def _run_missing_thread(job_id, plan):
         if Cancellation(job_dir).requested():
             _finish_cancelled(job_id)
         else:
-            _set_job_state(job_id, status="error", message="再生成を停止しました。" + image_errors.run_message(
+            _finish_stopped(job_id, "再生成を停止しました。" + image_errors.run_message(
                 exc, "完成画像は残っています。少し待って、もう一度お試しください。"))
             _add_log(job_id, "error", "不足分の再生成エラー", str(exc)[:200])
     finally:
@@ -1050,6 +1077,8 @@ def api_status(job_id):
     if not state:
         return jsonify({"status": "not_found"}), 404
     wait = job_health.wait_info(OUTPUT_DIR / job_id, state, job_id in _active_jobs)
+    if not state.get("title") and state.get("status") in TERMINAL_STATUSES:
+        state = dict(state, title=saved_title(OUTPUT_DIR / job_id))
     return jsonify(dict(state, elapsed_seconds=_job_elapsed_seconds(job_id, state), wait=wait))
 
 

@@ -249,6 +249,23 @@ def test_short_saves_continue_while_waiting_for_a_running_generation(guard):
     assert refused(guard, path=f"/api/adopt/{job}") is None
 
 
+def test_edits_are_taken_a_few_at_a_time_while_waiting(tmp_path, monkeypatch):
+    """別の種類の作り直しを30件まとめて頼まれると、生成が終わった後もその全部を待ち、更新が始まらなかった。"""
+    import image_edit
+    monkeypatch.setattr(image_edit, "_LIVE", {"e1", "e2", "e3"})
+    module, guard = installed(tmp_path, monkeypatch)
+    module.app.side_effect = lambda env, start: (start("200 OK", []), [b"ok"])[1]
+    module._active_jobs.add("20261004_100000")
+    guard.drain(SHA)
+    job = "20261004_100000_abcdef"
+    assert refused(guard, path=f"/api/edit/{job}") is None
+    image_edit._LIVE.add("e4")
+    assert "手直しを4件ずつ受け付けています" in refused(guard, path=f"/api/edit/{job}")
+    assert refused(guard, path=f"/api/adopt/{job}") is None
+    image_edit._LIVE.discard("e1")
+    assert refused(guard, path=f"/api/edit/{job}") is None
+
+
 def test_each_stage_tells_people_what_to_expect(guard):
     guard.drain(SHA)
     assert "新しい版に入れ替えています" in refused(guard, path="/api/adopt/20261004_100000_abcdef")
