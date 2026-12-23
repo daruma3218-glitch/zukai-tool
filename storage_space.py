@@ -13,6 +13,15 @@ class StorageShortage(RuntimeError):
     """空きが足りないので、画像を頼む前に止めた。"""
 
 
+def numbers(root):
+    """空きの数だけ。外の見張りが、いっぱいになって止まる前に知らせるために読む。"""
+    try:
+        usage = shutil.disk_usage(root)
+    except OSError:
+        return {}
+    return {"free_bytes": usage.free, "total_bytes": usage.total, "stops_below_bytes": RESERVE_BYTES}
+
+
 def shortage(root, images=1):
     """images 枚を保存できる空きが無ければ、画面に出す理由を返す。足りていれば空。
 

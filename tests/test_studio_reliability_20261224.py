@@ -636,4 +636,15 @@ def test_broken_image_from_the_ai_is_not_reported_as_a_storage_problem(tmp_path)
 def test_version_tells_how_full_the_storage_is(client, tmp_path):
     save_json(tmp_path / service.retention.STATE_NAME, {"usage_ratio": 0.73, "at": "2026-12-24T01:00:00", "warning": "x"})
     storage = service.app.test_client().get("/version").json["image_storage"]
-    assert storage == {"usage_ratio": 0.73, "measured_at": "2026-12-24T01:00:00"}
+    assert (storage["usage_ratio"], storage["measured_at"]) == (0.73, "2026-12-24T01:00:00")
+    # 見張りは、いまの空きと「ここを切ると頼む前に断る」線を見て、あと何日かを出す
+    assert 0 < storage["free_bytes"] <= storage["total_bytes"]
+    assert storage["stops_below_bytes"] == service.storage_space.RESERVE_BYTES
+
+
+def test_version_still_answers_when_the_storage_cannot_be_read(client, monkeypatch):
+    def broken(_root):
+        raise OSError("no such device")
+    monkeypatch.setattr(service.storage_space.shutil, "disk_usage", broken)
+    answer = service.app.test_client().get("/version")
+    assert answer.status_code == 200 and "free_bytes" not in answer.json["image_storage"]

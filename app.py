@@ -193,8 +193,9 @@ def version():
                     "retype_targets": list(retype.TARGETS), "retype_concurrency": image_edit.RETYPE_CONCURRENCY,
                     "learns_from_retype": True},
         "diagram_regeneration": {"version": 1, "alternative_composition": True, "preserves_original": True},
-        # 画像の保存先の使用率（直近の計測・0〜1）。満ちる前に気づけるよう、割合だけを出す
-        "image_storage": {"usage_ratio": storage.get("usage_ratio"), "measured_at": storage.get("at")},
+        # 画像の保存先の使用率（直近の計測・0〜1）と、いまの空き。満ちる前に気づけるよう、数字だけを出す
+        "image_storage": {"usage_ratio": storage.get("usage_ratio"), "measured_at": storage.get("at"),
+                          **storage_space.numbers(OUTPUT_DIR)},
         "llm_billing": "subscription_cli_only", "llm_api_fallback": False,
         # 従量APIへの明示の切り替え（既定オフ・2026-09-28）。ツール名・環境変数の名前・真偽値だけ
         "llm_api_switch": subscription_runtime.api_switch_status(),
