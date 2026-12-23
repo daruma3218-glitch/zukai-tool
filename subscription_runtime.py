@@ -571,10 +571,8 @@ def flatten(value):
     raise ValueError("Unsupported message format")
 
 
-def _failure_detail(out, err):
-    """失敗理由が分かる行だけを短く返す(routing.jsonl の診断用。通知本文には載せない)。"""
-    keywords = ("usage limit", "rate limit", "quota", "hit your limit", "429", "unauthorized", "authentication",
-                "not logged in", "login required", "billing", "credit balance", "api key", "error")
+def _failure_messages(out, err):
+    """失敗を伝える文だけを順に返す。CLI の記録（uuid・所要時間・本文・検索結果）は含めない。"""
     for line in (out+"\n"+err).splitlines():
         message = line.strip()
         if not message:
@@ -588,8 +586,18 @@ def _failure_detail(out, err):
                 if event.get("type") in {"error", "turn.failed"} or event.get("is_error") is True:
                     error = event.get("error") or event.get("message") or event.get("result") or ""
                     message = error.get("message", "") if isinstance(error, dict) else str(error)
+                    if event.get("api_error_status"):
+                        message += " (status "+str(event["api_error_status"])+")"
                 else:
                     continue
+        yield message
+
+
+def _failure_detail(out, err):
+    """失敗理由が分かる行だけを短く返す(routing.jsonl の診断用。通知本文には載せない)。"""
+    keywords = ("usage limit", "rate limit", "quota", "hit your limit", "429", "unauthorized", "authentication",
+                "not logged in", "login required", "billing", "credit balance", "api key", "error")
+    for message in _failure_messages(out, err):
         if any(word in message.lower() for word in keywords):
             return message[:200]
     return ""
@@ -600,13 +608,28 @@ _MODEL_UNAVAILABLE_MARKS = ("issue with the selected model", "may not exist or y
                             "unrecognized_model", "model is not supported", "model_not_found")
 
 
+# CLI が API に届かなかった時の文（11/24・12/11 の記録の実測と、Node・Rust の通信エラーの名前）
+_NETWORK_MARKS = ("can't reach the api server", "check your internet", "enotfound", "eai_again", "econnrefused",
+                  "econnreset", "etimedout", "enetunreach", "getaddrinfo", "dns error", "connection error",
+                  "connection refused", "error sending request", "stream disconnected")
+
+
+def _status_in(text, number):
+    """文の中の状態コード。uuid・金額・所要時間の中の同じ数字には当てない。"""
+    return re.search(r"(?<![\w.\-])"+number+r"(?![\w\-]|\.\d)", text) is not None
+
+
 def _failure_code(code, out, err):
-    combined = (out+"\n"+err).lower()
-    if any(s in combined for s in _MODEL_UNAVAILABLE_MARKS):
+    # 2026-12-23: 記録の全文から "429"・"401" を探すと、uuid の中の数字に当たり、通信断を「利用上限」「認証切れ」と
+    # 取り違えていた（同じ通信断が、回ごとに違う理由で残った）。失敗を伝える文だけを見て、通信断は分ける。
+    if any(s in (out+"\n"+err).lower() for s in _MODEL_UNAVAILABLE_MARKS):
         return "model_unavailable"
-    if any(s in combined for s in ("usage limit","rate limit","quota","hit your limit","429")):
+    combined = "\n".join(_failure_messages(out, err)).lower()
+    if any(s in combined for s in ("usage limit","rate limit","quota","hit your limit")) or _status_in(combined,"429"):
         return "usage_limit"
-    if any(s in combined for s in ("unauthorized","authentication","not logged in","401","login required")):
+    if any(s in combined for s in _NETWORK_MARKS):
+        return "network_unavailable"
+    if any(s in combined for s in ("unauthorized","authentication","not logged in","login required")) or _status_in(combined,"401"):
         return "auth_unavailable"
     if any(s in combined for s in ("billing","credit balance","api key")):
         return "billing_route_rejected"
@@ -922,8 +945,8 @@ def run_local_request(request, cancel_check=None):
         for index in range(ATTEMPTS_PER_PROVIDER):
             _cancel_checkpoint(cancel_check)
             if index:
-                # 直前が利用上限なら長め(30秒/90秒)に待つ。一時的な 429 はこの間に解けることが多い。
-                delays=USAGE_LIMIT_DELAYS if attempts and attempts[-1].get("reason")=="usage_limit" else RETRY_DELAYS
+                # 直前が利用上限・通信断なら長め(30秒/90秒)に待つ。一時的な 429 や回線の途切れは、この間に戻ることが多い。
+                delays=USAGE_LIMIT_DELAYS if attempts and attempts[-1].get("reason") in ("usage_limit","network_unavailable") else RETRY_DELAYS
                 _cancel_wait(delays[index-1], cancel_check)
             started=time.monotonic()
             try:
@@ -935,7 +958,9 @@ def run_local_request(request, cancel_check=None):
                 item={"provider":provider,"attempt":index+1,"reason":reason,
                       "elapsed_s":round(time.monotonic()-started,1), **routes[provider]}
                 attempts.append(item)
-                _record(request,outcome="retry_failed",**item)
+                # 2026-12-23: 決まった理由の付かない例外は、名前と文を残す（local_execution_error だけでは原因を追えなかった）
+                known={} if isinstance(exc,CliFailure) else {"detail":(type(exc).__name__+": "+str(exc))[:200]}
+                _record(request,outcome="retry_failed",**item,**known)
                 if reason=="model_unavailable":
                     # 2026-12-08: 指定のモデルが使えない（提供終了・名前の誤り）。同じモデルで繰り返さず、Claude は系列の別名
                     # （CLI が最新に解決）、Codex は Astra。Astra 自体の失敗は許可された経路だけで続ける。
