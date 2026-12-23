@@ -64,6 +64,10 @@ def _foreign_browser_write(canonical_url: str) -> bool:
     if site == "cross-site":
         return True
     origin = request.headers.get("Origin")
+    if origin == "null" and site == "same-origin":
+        # 送信元の名前を隠す設定のブラウザーでは、この画面からの送信も null で届く（12/23 原稿スタジオで先生の回答が3回とも断られた）。
+        # Sec-Fetch-Site はブラウザーだけが付ける印で、よそのサイトからの送信（転送を挟んだ物も）には same-origin が付かない。
+        return False
     if origin is not None:
         expected = _origin(canonical_url.rstrip("/"))
         return expected is None or _origin(origin) != expected

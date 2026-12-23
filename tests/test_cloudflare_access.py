@@ -105,6 +105,9 @@ def test_local_development_without_cloudflare_keeps_password_login(client, monke
     {"Origin": "https://outside.example"},
     {"Origin": "https://other.apprendre.jp"},
     {"Origin": "null"},
+    {"Origin": "null", "Sec-Fetch-Site": "same-site"},
+    {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+    {"Origin": "null", "Sec-Fetch-Site": "none"},
     {"Origin": CANONICAL.replace("https:", "http:")},
     {"Origin": CANONICAL + ":444"},
     {"Origin": CANONICAL + ":0"},
@@ -130,6 +133,7 @@ def test_foreign_browser_cannot_start_work_with_valid_login(client, monkeypatch,
 @pytest.mark.parametrize("extra", [
     {"Origin": CANONICAL, "Sec-Fetch-Site": "same-origin"},
     {"Origin": CANONICAL + ":443"},
+    {"Origin": "null", "Sec-Fetch-Site": "same-origin"},  # 送信元の名前を隠す設定のブラウザー
     {"Sec-Fetch-Site": "same-origin"},
     {},  # Authenticated non-browser clients do not send Origin / Fetch Metadata.
 ])
