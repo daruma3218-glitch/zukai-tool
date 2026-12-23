@@ -15,6 +15,7 @@ import base64
 import functools
 import logging
 import os
+import re
 import tempfile
 import time
 from contextlib import closing
@@ -28,8 +29,9 @@ from google.genai import types
 
 # Pillow（クロップ用）
 from PIL import Image
+import image_errors
 from job_control import JobCancelled, check_cancel, wait_or_cancel
-from image_resources import IMAGE_TASK_LIMIT, limited_image_task, edit_pixels, release_unused_memory
+from image_resources import IMAGE_TASK_LIMIT, SaveFailed, limited_image_task, edit_pixels, release_unused_memory
 from safe_images import open_image
 from photo_frame import frame_box
 
@@ -91,6 +93,34 @@ def resolve_openai_image_model(*candidates) -> str:
 
 DEFAULT_CONCURRENCY = IMAGE_TASK_LIMIT
 MAX_RETRIES = 3
+REDO_WAIT = 20   # 秒。最後の描き直しの前に、混み合いが引くのを待つ
+REDO_FLOOR = 6   # この枚数か全体の4分の1を超えて失敗していたら、画像AI側の不調とみて描き直さない
+
+
+def _gave_up(err: str, model_name: str) -> str:
+    """待っても直らない失敗なら、記録に残す文（呼び出し側は頼み直さない）。一時的な失敗なら空。
+
+    混雑（429）を先に見る。以前は文の中に「rate」「limit」があるだけで混雑とみなし、料金の上限や
+    「failed to generate image」でも30秒ずつ待っていた（2026-12-24）。
+    """
+    if image_errors.quota(err):
+        return f"insufficient_quota: {err[:120]}"
+    if image_errors.busy(err):
+        return ""
+    if re.search(r"safety|policy|moderation|prohibited_content|blocked", err, re.I):
+        return f"content policy blocked: {err[:120]}"
+    if re.search(r"\b404\b|not.?found|does not exist", err, re.I):
+        return f"model not available: {model_name} ({err[:80]})"
+    if re.search(r"\b401\b|invalid api key|incorrect api key|api key not valid", err, re.I):
+        return f"invalid API key: {err[:80]}"
+    return ""
+
+
+def _retry_delay(err: str, attempt: int, attempts: int, busy_seconds: int = 30) -> int:
+    """次に頼むまでの秒数。最後の試行の後は待たない（頼み直さないのに、画像の枠を最長90秒ふさいでいた）。"""
+    if attempt + 1 >= attempts:
+        return 0
+    return busy_seconds * (attempt + 1) if image_errors.busy(err) else 3 + 2 * attempt
 
 # 出力アスペクト比（16:9 に統一）
 TARGET_RATIO = 16 / 9
@@ -122,6 +152,7 @@ def _detect_background_color(img: "Image.Image") -> tuple:
 
 def _save_png(image: "Image.Image", output_path: Path) -> None:
     """書き込み中の画像が途中ZIPやプレビューに入らないよう、完成後に公開する。"""
+    image.load()  # 途中で切れた絵の読み取りの失敗を、保存の失敗（SaveFailed）と取り違えない
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(dir=output_path.parent, prefix=f".{output_path.name}.",
@@ -129,6 +160,8 @@ def _save_png(image: "Image.Image", output_path: Path) -> None:
             temp_path = Path(temp.name)
         image.save(temp_path, format="PNG")
         os.replace(temp_path, output_path)
+    except OSError as exc:
+        raise SaveFailed.of(exc) from exc
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -284,10 +317,11 @@ def _sync_generate_image_gemini(
     model_name: str = DEFAULT_GEMINI_MODEL,
     cancel_check=None,
     full_photo: bool = False,
+    attempts: int = MAX_RETRIES,
 ) -> tuple:
     """1 枚の画像を同期生成（Gemini）"""
     last_error = ""
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(attempts):
         check_cancel(cancel_check)
         try:
             response = client.models.generate_content(
@@ -323,17 +357,15 @@ def _sync_generate_image_gemini(
                     last_error = f"text only: {txt[:120]}"
                     break
 
+        except SaveFailed:
+            raise  # 届いた絵を保存できない。頼み直しても同じ
         except Exception as e:
             err = str(e)
             last_error = err[:200]
-            if "429" in err or "RESOURCE_EXHAUSTED" in err:
-                wait_or_cancel(30 * (attempt + 1), cancel_check)
-                continue
-            if "safety" in err.lower() or "block" in err.lower():
-                return False, f"safety blocked: {err[:120]}"
-            if "not found" in err.lower() or "404" in err:
-                return False, f"model not available: {model_name}"
-            wait_or_cancel(3 + 2 * attempt, cancel_check)
+            lasting = _gave_up(err, model_name)
+            if lasting:
+                return False, lasting
+            wait_or_cancel(_retry_delay(err, attempt, attempts), cancel_check)
 
     return False, last_error or "max retries exceeded"
 
@@ -349,10 +381,11 @@ def _sync_generate_image_openai(
     quality: str = "medium",  # low / medium / high
     cancel_check=None,
     full_photo: bool = False,
+    attempts: int = MAX_RETRIES,
 ) -> tuple:
     """1 枚の画像を同期生成（OpenAI gpt-image-2）"""
     last_error = ""
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(attempts):
         check_cancel(cancel_check)
         try:
             response = client.images.generate(
@@ -386,25 +419,21 @@ def _sync_generate_image_openai(
             else:
                 last_error = "neither b64_json nor url in response"
 
+        except SaveFailed:
+            raise  # 届いた絵を保存できない。頼み直しても同じ
         except Exception as e:
             err = str(e)
             last_error = err[:200]
             err_lower = err.lower()
-            if "429" in err or "rate" in err_lower or "limit" in err_lower:
-                wait_or_cancel(30 * (attempt + 1), cancel_check)
-                continue
-            if "safety" in err_lower or "policy" in err_lower or "moderation" in err_lower:
-                return False, f"content policy blocked: {err[:120]}"
-            if "404" in err or "model_not_found" in err_lower or "does not exist" in err_lower:
-                return False, f"model not available: {model_name} ({err[:80]})"
-            if "401" in err or "invalid api key" in err_lower:
-                return False, f"invalid OpenAI API key: {err[:80]}"
+            lasting = _gave_up(err, model_name)
+            if lasting:
+                return False, lasting
             # サイズを拒否された時だけ、同じモデルの従来サイズで再試行。画像処理枠は取り直さない。
             if (full_photo and size == PHOTO_SIZE and "size" in err_lower
                     and any(s in err_lower for s in ("invalid", "unsupported", "not supported", "must be"))):
                 size = "1536x1024"
                 continue
-            wait_or_cancel(3 + 2 * attempt, cancel_check)
+            wait_or_cancel(_retry_delay(err, attempt, attempts), cancel_check)
 
     return False, last_error or "max retries exceeded"
 
@@ -473,7 +502,7 @@ def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_
     last_error = ""
     for attempt in range(MAX_RETRIES):
         response = None
-        delay = 3 + 2 * attempt
+        delay = _retry_delay("", attempt, MAX_RETRIES)
         try:
             with client.images.with_streaming_response.edit(
                 model=model_name,
@@ -488,18 +517,15 @@ def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_
                     last_error = "no image in response"
                     continue
             return True, ""
+        except SaveFailed as e:
+            return False, str(e)  # 届いた絵を保存できない。頼み直しても同じ
         except Exception as e:
             err = str(e)
             last_error = err[:200]
-            err_lower = err.lower()
-            if "429" in err or "rate" in err_lower:
-                delay = 20 * (attempt + 1)
-            elif "safety" in err_lower or "policy" in err_lower or "moderation" in err_lower:
-                return False, f"content policy blocked: {err[:120]}"
-            if "404" in err or "model_not_found" in err_lower or "does not exist" in err_lower:
-                return False, f"model not available: {model_name} ({err[:80]})"
-            if "401" in err or "invalid api key" in err_lower:
-                return False, f"invalid OpenAI API key: {err[:80]}"
+            lasting = _gave_up(err, model_name)
+            if lasting:
+                return False, lasting
+            delay = _retry_delay(err, attempt, MAX_RETRIES, busy_seconds=20)
         finally:
             response = None
             release_unused_memory()
@@ -507,6 +533,9 @@ def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_
         # retain a failed response and its image buffers during retry waits.
         time.sleep(delay)
     return False, last_error or "max retries exceeded"
+
+
+FALLBACK_NOTE = "AIの設計が返らなかったため、抜粋だけの簡単な指示で描いた絵です。内容を確かめ、合わない時は作り直してください。"
 
 
 def image_filename(index: int, variant: str = "") -> str:
@@ -532,6 +561,7 @@ class ParallelImageGenerator:
         cancel_check=None,
         skip_existing=False,
         initialize_ai=True,
+        attempts=MAX_RETRIES,
     ):
         if provider not in VALID_PROVIDERS:
             raise ValueError(f"unknown provider: {provider} (valid: {VALID_PROVIDERS})")
@@ -540,6 +570,8 @@ class ParallelImageGenerator:
         self.openai_size = openai_size
         self.cancel_check = cancel_check
         self.skip_existing = skip_existing
+        self.attempts = attempts
+        self._save_failed = None  # 保存先に書けなくなったら、残りは頼まない
 
         # クライアント初期化（必要な分だけ）
         self.gemini_client = None
@@ -573,6 +605,7 @@ class ParallelImageGenerator:
             return _sync_generate_image_gemini(
                 self.gemini_client, full_prompt, output_path, self.gemini_model, self.cancel_check,
                 full_photo=full_photo,
+                attempts=self.attempts,
             )
         else:  # gpt-image
             return _sync_generate_image_openai(
@@ -582,6 +615,7 @@ class ParallelImageGenerator:
                 quality=self.openai_quality,
                 cancel_check=self.cancel_check,
                 full_photo=full_photo,
+                attempts=self.attempts,
             )
 
     async def _generate_one(
@@ -602,19 +636,26 @@ class ParallelImageGenerator:
         filename = prompt_entry.get("filename") or image_filename(idx)
         output_path = output_dir / filename
         # 候補（複数案）の情報は画面でまとめて並べるために、そのまま結果へ引き継ぐ。
-        extra = {k: prompt_entry[k] for k in ("group", "variant", "variant_label", "render")
+        extra = {k: prompt_entry[k] for k in ("group", "variant", "variant_label", "render", "fallback")
                  if prompt_entry.get(k) not in (None, "")}
         is_map = prompt_entry.get("render") == "map"
         provider = "map-data" if is_map else self.provider
-        notes: list = []
+        # 設計が返らず、抜粋だけの簡単な指示で描く絵。見た目では分からないので、画面に断り書きを出す
+        notes: list = [FALLBACK_NOTE] if prompt_entry.get("fallback") else []
+
+        def left(status, error=""):
+            """描かずに残した1枚。"""
+            result = dict(prompt_entry, status=status, success=False, filename=None, error=error)
+            self.progress_callback(result)
+            return result
 
         async with semaphore:
             try:
                 check_cancel(self.cancel_check)
             except JobCancelled:
-                result = dict(prompt_entry, status="cancelled", success=False, filename=None, error="")
-                self.progress_callback(result)
-                return result
+                return left("cancelled")
+            if self._save_failed:
+                return left("interrupted")
             if self.skip_existing and (output_path.exists() or output_path.is_symlink()):
                 if output_path.is_symlink() or not output_path.is_file():
                     raise ValueError("画像の保存先を確認できません")
@@ -637,12 +678,13 @@ class ParallelImageGenerator:
                 if is_map:
                     # 地図は画像AIを使わず、国境データから描く（形・位置を誤らない・画像代なし）。
                     import map_renderer
-                    success, error, notes = await loop.run_in_executor(
+                    success, error, map_notes = await loop.run_in_executor(
                         None,
                         functools.partial(map_renderer.render_map_file, prompt_entry.get("map_spec") or {},
                                           output_path, excerpt=excerpt, allowed_terms=allowed_terms,
                                           no_text=no_text, cancel_check=self.cancel_check),
                     )
+                    notes += map_notes
                 else:
                     full_prompt = _build_full_prompt(prompt_text, prompt_type, allowed_terms=allowed_terms,
                                                      no_text=no_text)
@@ -652,9 +694,10 @@ class ParallelImageGenerator:
                         extra["photo_frame"] = "full"
                     success, error = await loop.run_in_executor(None, dispatch, full_prompt, output_path)
             except JobCancelled:
-                result = dict(prompt_entry, status="cancelled", success=False, filename=None, error="")
-                self.progress_callback(result)
-                return result
+                return left("cancelled")
+            except SaveFailed as exc:
+                self._save_failed = self._save_failed or exc
+                return left("interrupted", str(exc)[:200])
             except Exception as e:
                 success, error = False, str(e)[:200]
 
@@ -718,7 +761,35 @@ class ParallelImageGenerator:
             for p in prompts
         ]
         results = await asyncio.gather(*tasks, return_exceptions=False)
+        if self._save_failed:
+            raise SaveFailed(f"{self._save_failed} できた絵は残っています。直った後に「未生成分だけ再生成」で続きから作れます。"
+                             ) from self._save_failed
         return results
+
+
+def redo_brief_failures(results, prompts, draw, notice=None, cancel_check=None):
+    """混雑・時間切れ・通信切れで描けなかった絵だけを、ほかが終わった後にもう1回だけ描く（2026-12-24）。
+
+    draw(項目の一覧) は1枚1回だけ頼んで結果を返す関数。以前は一時的な失敗でも「失敗」のまま終わり、
+    人が気づいて「未生成分だけ再生成」を押していた。安全の決まりで断られた絵・鍵や料金の上限は、
+    描き直しても同じなので対象にしない。地図はデータから描くので、これも対象にしない。
+    """
+    notice = notice or (lambda text: None)
+    by_no = {p.get("index"): p for p in prompts if p.get("render") != "map"}
+    again = [by_no[r.get("index")] for r in results
+             if not r.get("success") and r.get("index") in by_no and image_errors.brief(r.get("error"))]
+    if not again:
+        return results
+    if len(again) > max(REDO_FLOOR, len(results) // 4):
+        notice(f"描けなかった画像が {len(again)}枚と多いため、自動の描き直しは行いません（画像AI側の不調かもしれません）")
+        return results
+    notice(f"一時的な失敗で描けなかった {len(again)}枚を、もう1回だけ描き直します")
+    try:
+        wait_or_cancel(REDO_WAIT, cancel_check)
+    except JobCancelled:
+        return results
+    redone = {r.get("index"): r for r in draw(again)}
+    return [redone.get(r.get("index"), r) for r in results]
 
 
 def run_parallel_generation(
@@ -735,6 +806,7 @@ def run_parallel_generation(
     progress_callback: Optional[Callable[[dict], None]] = None,
     cancel_check=None,
     skip_existing=False,
+    attempts=MAX_RETRIES,
 ) -> list:
     """同期エントリポイント: pipeline から呼び出す"""
     # 環境変数からデフォルト補完
@@ -760,6 +832,7 @@ def run_parallel_generation(
         cancel_check=cancel_check,
         skip_existing=skip_existing,
         initialize_ai=any(p.get("render") != "map" for p in prompts),
+        attempts=attempts,
     )
     try:
         return asyncio.run(generator.generate_all(prompts, output_dir))

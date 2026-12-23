@@ -4,6 +4,7 @@ The production service has one Gunicorn worker. Per-job asyncio semaphores
 alone do not bound the total when multiple jobs/edits run together.
 """
 from contextlib import contextmanager
+import errno
 import functools
 import inspect
 import gc
@@ -17,6 +18,20 @@ def _configured_limit():
         return max(1, min(int(os.environ.get("ZUKAI_IMAGE_TASK_LIMIT", "2")), 8))
     except ValueError:
         return 2
+
+
+class SaveFailed(OSError):
+    """届いた画像を保存先に書けなかった（空きが無いなど）。
+
+    画像AIの失敗ではないので、頼み直しても同じ。1枚の失敗と数えずに回ごと止める（2026-12-24）。
+    以前は通信の失敗と同じに扱い、同じ絵を3回ずつ頼んで1枚も残らないまま「完了」になった。
+    """
+
+    @classmethod
+    def of(cls, exc):
+        if exc.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
+            return cls("保存先の空きが足りず、画像を保存できませんでした。管理者に連絡してください。")
+        return cls(f"画像を保存先に書けませんでした。管理者に連絡してください。（{exc}）")
 
 
 IMAGE_TASK_LIMIT = _configured_limit()
@@ -84,6 +99,25 @@ def image_task(cancel_check=None):
             release_unused_memory()
         finally:
             _slots.release()
+
+
+@contextmanager
+def _held_slot():
+    try:
+        yield
+    finally:
+        try:
+            release_unused_memory()
+        finally:
+            _slots.release()
+
+
+def image_task_now():
+    """画像の枠がすぐ取れれば、with で使える枠を返す。ふさがっていれば待たずに None。
+
+    生成中は枠が何分も空かない。画面からの短い操作（左右反転）が、返事を持ったまま待ち続けないように使う。
+    """
+    return _held_slot() if _slots.acquire(blocking=False) else None
 
 
 def limited_image_task(function):

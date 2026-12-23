@@ -171,7 +171,8 @@ def test_ineligible_jobs_do_not_start(client, saved_job, case, code):
         rows["items"][1]["index"] = 1
         save_json(saved_job / "prompts.json", rows)
     elif case == "missing_prompt":
-        rows["items"][1]["prompt"] = ""
+        for row in rows["items"][1:]:
+            row["prompt"] = ""
         save_json(saved_job / "prompts.json", rows)
     elif case == "unknown_model":
         settings["openai_model"] = "unrecognized-model"
@@ -186,6 +187,28 @@ def test_ineligible_jobs_do_not_start(client, saved_job, case, code):
     assert result.status_code == 200 and result.json["code"] == code
     assert submit(client, saved_job, "0" * 64).status_code == 409
     assert (saved_job / "job.json").read_bytes() == before
+
+
+def test_one_figure_without_a_design_does_not_stop_the_others(client, saved_job, monkeypatch):
+    rows = load_json(saved_job / "prompts.json")
+    rows["items"][1]["prompt"] = ""
+    save_json(saved_job / "prompts.json", rows)
+    threads = capture_thread(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    drawn = []
+    def generate(self, prompt, output):
+        drawn.append(output.name)
+        png(output)
+        return True, ""
+    monkeypatch.setattr(generator.ParallelImageGenerator, "_dispatch_sync_generate", generate)
+    p = preview(client, saved_job).json
+    assert (p["count"], p["kept"], p["unplanned"]) == (1, 1, ["1b"])
+    assert submit(client, saved_job, p["plan_token"]).status_code == 202
+    threads[0].finish()
+    assert drawn == ["diagram_001_c.png"]
+    items = client.get(f"/api/items/{saved_job.name}").json["items"]
+    assert [i["status"] for i in items] == ["ok", "failed", "ok"]
+    assert items[1]["error"] == retry_missing.NO_INSTRUCTION
 
 
 def test_failure_can_retry_again_but_old_confirmation_cannot_replay(client, saved_job, monkeypatch):

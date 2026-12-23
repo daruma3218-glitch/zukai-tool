@@ -28,13 +28,14 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 from contextlib import closing
-from image_resources import image_task, release_unused_memory
+from image_resources import SaveFailed, image_task, image_task_now, release_unused_memory
 
 import generator
 import resource_diagnostics
 import retention
 import retype
 import photo_frame
+import storage_space
 import type_feedback
 from safe_images import open_image
 
@@ -84,6 +85,26 @@ class EditError(ValueError):
     pass
 
 
+UNREADABLE = "保存された記録を読めません。記録を保全しているため更新できません。管理者に連絡してください。"
+# このプロセスのスレッドが今も受け持っている手直し。入れ替えの見張り（deploy_guard）が、終わるまで待つために見る
+_LIVE = set()
+_LIVE_LOCK = threading.Lock()
+# 終わったのに記録を書けなかった手直し（番号 → 直す項目）。書けるようになった時の読み書きで反映する。
+# 反映しないと「直し中」のまま残り、次の手直しが「3件まで」で断られ続ける
+_ENDED = {}
+
+
+def running_edits() -> int:
+    with _LIVE_LOCK:
+        return len(_LIVE)
+
+
+def _settle(edits) -> None:
+    for entry in edits if isinstance(edits, list) else []:
+        if isinstance(entry, dict) and entry.get("status") in ACTIVE_EDIT_STATUSES and entry.get("id") in _ENDED:
+            entry.update(_ENDED[entry["id"]])
+
+
 # ===== 記録ファイル（ロック付き） =====
 class _JobLock:
     def __init__(self, job_dir: Path, name: str):
@@ -131,9 +152,28 @@ def _write(path: Path, data) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+def _current(path: Path, default):
+    """書き換える前の記録。ファイルがあるのに読めない時は、空の記録とみなして上書きしない（2026-12-24）。
+
+    以前は、読めない採用の記録に1枚を採用すると、それまでの採用が全部消えていた。
+    """
+    for last in (False, True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return default
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            return data
+        if not last:
+            time.sleep(0.2)
+    raise EditError(UNREADABLE)
+
+
 def _update(job_dir: Path, name: str, default, change):
     with _JobLock(job_dir, name):
-        data = _read(job_dir / name, default)
+        data = _current(job_dir / name, default)
         result = change(data)
         _write(job_dir / name, data)
         return result
@@ -196,6 +236,7 @@ def recover_interrupted_edits(job_dir: Path) -> int:
 def load_edits(job_dir: Path) -> list:
     data = _read(Path(job_dir) / EDITS_NAME, {"version": 1, "edits": []})
     edits = data.get("edits", []) if isinstance(data, dict) else []
+    _settle(edits)
     return edits
 
 
@@ -276,7 +317,7 @@ def _next_edit_name(job_dir: Path, source: str, edits: list) -> str:
 def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
                  run_async: bool = True, client_factory=None, target_type: str = "",
                  retype_runner=None) -> dict:
-    """手直しを受け付け、記録の1件を返す。左右反転はその場で完了、AIの手直しは別スレッドで進める。
+    """手直しを受け付け、記録の1件を返す。左右反転は画像の枠が空いていればその場で完了、AIの手直しは別スレッドで進める。
 
     action="retype" は target_type（diagram / illustration / realphoto / map）の種類で、同じ抜粋から作り直す。
     retype_runner はテスト用（設計と生成の代わり）。
@@ -312,12 +353,18 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
         model = "" if action == "flip" else generator.resolve_edit_model()
         if action != "flip" and not os.environ.get("OPENAI_API_KEY") and client_factory is None:
             raise EditError("OPENAI_API_KEY が設定されていないため、AIの手直しは使えません")
+    short = storage_space.shortage(job_dir)
+    if short:
+        raise EditError(short)
     label = f"{retype.LABELS[target_type]}で作り直し" if action == "retype" else ACTION_LABELS[action]
     if action == "retype" and target_type == "diagram" and retype.original_type(plan) == "diagram":
         label = "図解（再生成）"
 
     def reserve(data):
         edits = data.setdefault("edits", [])
+        if not isinstance(edits, list):
+            raise EditError(UNREADABLE)
+        _settle(edits)
         _mark_stale(edits, job_dir)
         running = [e for e in edits if e.get("status") in ACTIVE_EDIT_STATUSES]
         for e in running:  # 同じ依頼の二重送信は、進行中の1件を返して重複させない
@@ -367,27 +414,39 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
         resource_diagnostics.record("started", "flip" if action == "flip" else "edit")
 
     def finish(ok: bool, error: str = ""):
+        ending = {"status": "ok" if ok else "failed", "error": error[:200],
+                  "finished_at": datetime.now().isoformat(timespec="seconds")}
+
         def change(data):
             for e in data.get("edits", []):
                 if e.get("id") == entry["id"]:
-                    e.update(status="ok" if ok else "failed", error=error[:200],
-                             finished_at=datetime.now().isoformat(timespec="seconds"))
+                    e.update(ending)
                     return dict(e)
             return None
-        result = _update(job_dir, EDITS_NAME, {"version": 1, "edits": []}, change)
+        try:
+            result = _update(job_dir, EDITS_NAME, {"version": 1, "edits": []}, change)
+        except Exception as exc:
+            _ENDED[entry["id"]] = ending
+            print(f"  [warn] 手直しの終わりの記録を保存できませんでした: {type(exc).__name__}", flush=True)
+            result = {**entry, **ending}
         resource_diagnostics.record("finished", "flip" if action == "flip" else "edit")
         return result
 
-    if action == "flip":
+    def flip(slot):
         try:
-            with image_task():
+            with slot:
                 started()
                 with closing(open_image(source_path)) as img, closing(img.convert("RGB")) as rgb:
                     with closing(ImageOps.mirror(rgb)) as mirrored:
                         generator._save_png(mirrored, output_path)
             return finish(True)
         except Exception as exc:
-            return finish(False, f"左右反転に失敗: {exc}")
+            return finish(False, str(exc) if isinstance(exc, SaveFailed) else f"左右反転に失敗: {exc}")
+
+    if action == "flip":
+        slot = image_task_now()
+        if slot is not None or not run_async:
+            return flip(slot or image_task())
 
     prompt = {"remove_text": REMOVE_TEXT_PROMPT, "add_icons": ADD_ICONS_PROMPT}.get(
         action, instruction + INSTRUCT_SUFFIX)
@@ -427,11 +486,23 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
             release_unused_memory()
         finish(ok, error)
 
-    work = retype_work if action == "retype" else edit_work
-    if run_async:
+    # 左右反転も、画像の枠が空いていない時は順番待ちにして、返事だけ先に返す
+    work = {"retype": retype_work, "flip": lambda: flip(image_task())}.get(action, edit_work)
+    def tracked():
         try:
-            threading.Thread(target=work, name=f"zukai-edit-{entry['id']}", daemon=True).start()
+            work()
+        finally:
+            with _LIVE_LOCK:
+                _LIVE.discard(entry["id"])
+
+    if run_async:
+        with _LIVE_LOCK:
+            _LIVE.add(entry["id"])
+        try:
+            threading.Thread(target=tracked, name=f"zukai-edit-{entry['id']}", daemon=True).start()
         except Exception:
+            with _LIVE_LOCK:
+                _LIVE.discard(entry["id"])
             return finish(False, "手直しを開始できませんでした。もう一度お試しください。")
         return entry
     work()
@@ -445,6 +516,8 @@ def set_adopted(job_dir: Path, filename: str, adopted: bool, group=None) -> dict
 
     def change(data):
         table = data.setdefault("adopted", {})
+        if not isinstance(table, dict):
+            raise EditError(UNREADABLE)
         if adopted:
             table[filename] = {"group": group, "at": datetime.now().isoformat(timespec="seconds")}
         else:

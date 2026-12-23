@@ -8,11 +8,13 @@
 import functools
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
 import threading
 import zipfile
+from collections import OrderedDict
 from io import BytesIO
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,9 +32,7 @@ from flask import (
     url_for,
 )
 
-import re
-
-from utils import load_env, load_json, save_json
+from utils import decode_text, load_env, load_json, save_json
 from pipeline import DiagramPipeline
 from job_control import Cancellation, JobCancelled
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
@@ -42,11 +42,13 @@ import card_preview
 import cloudflare_access
 import director_routes
 import image_edit
+import image_errors
 import map_renderer
 import photo_frame
 import retention
 import resource_diagnostics
 import retry_missing
+import storage_space
 import subscription_runtime
 import job_health
 from image_resources import IMAGE_TASK_LIMIT
@@ -157,6 +159,7 @@ def version():
     import retype
     import subscription_runtime
     from PIL import __version__ as pillow_version
+    storage = retention.load_state(OUTPUT_DIR)
     return jsonify({
         "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
                                "include_adopted": True, "keep_instructions": True},
@@ -190,6 +193,8 @@ def version():
                     "retype_targets": list(retype.TARGETS), "retype_concurrency": image_edit.RETYPE_CONCURRENCY,
                     "learns_from_retype": True},
         "diagram_regeneration": {"version": 1, "alternative_composition": True, "preserves_original": True},
+        # 画像の保存先の使用率（直近の計測・0〜1）。満ちる前に気づけるよう、割合だけを出す
+        "image_storage": {"usage_ratio": storage.get("usage_ratio"), "measured_at": storage.get("at")},
         "llm_billing": "subscription_cli_only", "llm_api_fallback": False,
         # 従量APIへの明示の切り替え（既定オフ・2026-09-28）。ツール名・環境変数の名前・真偽値だけ
         "llm_api_switch": subscription_runtime.api_switch_status(),
@@ -550,6 +555,12 @@ def _set_job_card(job_id: str) -> None:
         print(f"[card] 案件のカードを付けられませんでした（処理は続けます）: {type(exc).__name__}", flush=True)
 
 
+def _why_missing(manifest: dict) -> str:
+    """描けなかった画像の理由。終わりの知らせに足す（全部描けた時は空）。"""
+    found = image_errors.reasons(manifest.get("items") or [])
+    return "描けなかった理由：" + " ／ ".join(found) if found else ""
+
+
 def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
                          user_instructions: str, concurrency: int,
                          provider: str = PROVIDER_NANOBANANA,
@@ -606,9 +617,14 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
         message = f"完了: 成功 {manifest['succeeded']} / {planned} 枚"
         if groups != planned:
             message += f"（{groups}箇所の候補）"
+        nothing = bool(planned) and not manifest.get("succeeded")
+        if nothing:  # 1枚も無いのに「完了」と知らせない
+            message = "画像を1枚も作れませんでした。設計は残っているので、「未生成分だけ再生成」で続きから作れます。"
+        if manifest.get("failed"):
+            message = f"{message} {_why_missing(manifest)}".strip()
         _set_job_state(
             job_id,
-            status="completed",
+            status="error" if nothing else "completed",
             phase=3,
             message=message,
             percent=100,
@@ -627,7 +643,7 @@ def _run_pipeline_thread(job_id: str, manuscript_text: str, target_count: int,
             if cancellation.requested():
                 _finish_cancelled(job_id)
             else:
-                _set_job_state(job_id, status="error", message=str(e)[:200], percent=0)
+                _set_job_state(job_id, status="error", message=image_errors.run_message(e), percent=0)
                 _add_log(job_id, "error", "パイプライン実行エラー", str(e)[:300])
     finally:
         _release_job_resources(job_id, "generation")
@@ -699,9 +715,55 @@ def index():
     return resp
 
 
+_START_KEY = re.compile(r"[A-Za-z0-9_-]{8,80}")
+_STARTED = OrderedDict()  # 画面が付けた番号 → 受け付けた回（受け付けている途中は None）
+_STARTED_LOCK = threading.Lock()
+
+
+def _started_job(key: str) -> str:
+    """同じ番号で受け付けた回。再起動の後も分かるよう、新しい回の記録を見る。"""
+    names = sorted((d.name for d in OUTPUT_DIR.iterdir() if d.name[:1].isdigit() and d.is_dir()), reverse=True)
+    for name in names[:20]:
+        settings = load_json(OUTPUT_DIR / name / "request.json", {})
+        if isinstance(settings, dict) and settings.get("start_key") == key:
+            return name
+    return ""
+
+
 @app.route("/start", methods=["POST"])
 @login_required
 def start_job():
+    """生成の開始。通信が切れて同じ内容のまま押し直した時は、同じ回を2つ作らず、受け付け済みの回を返す（2026-12-24）。"""
+    key = request.form.get("start_key", "")
+    if not _START_KEY.fullmatch(key):
+        return _start_job("")
+    with _STARTED_LOCK:
+        known = _STARTED[key] if key in _STARTED else _started_job(key)
+        if known and (_job_dir_for(known) is None
+                      or _get_job_state(known).get("status") in {"error", "cancelled", "interrupted"}):
+            _STARTED.pop(key, None)  # もう無い回・止まった回は開かず、新しく始める
+            known = ""
+        if known:
+            return jsonify(job_id=known, redirect=f"/progress/{known}", repeated=True)
+        if key in _STARTED:
+            return jsonify(error="同じ原稿を受け付けている途中です。10秒ほど待って、もう一度押してください。"), 409
+        _STARTED[key] = None
+        while len(_STARTED) > 200:
+            _STARTED.popitem(last=False)
+    job_id = None
+    try:
+        response = app.make_response(_start_job(key))
+        job_id = (response.get_json(silent=True) or {}).get("job_id")
+        return response
+    finally:
+        with _STARTED_LOCK:
+            if job_id:
+                _STARTED[key] = job_id
+            else:
+                _STARTED.pop(key, None)
+
+
+def _start_job(start_key: str):
     # provider を先に取得
     provider = request.form.get("provider", PROVIDER_NANOBANANA)
     if provider not in VALID_PROVIDERS:
@@ -724,7 +786,10 @@ def start_job():
     # 原稿取得
     manuscript_text = ""
     if "manuscript_file" in request.files and request.files["manuscript_file"].filename:
-        manuscript_text = request.files["manuscript_file"].read().decode("utf-8", errors="ignore")
+        # 以前は UTF-8 で読めない字を捨てていて、Shift_JIS の原稿が日本語0字のまま生成に進んだ（2026-12-24）
+        manuscript_text = decode_text(request.files["manuscript_file"].read())
+        if manuscript_text is None:
+            return jsonify({"error": "原稿のファイルの文字を読めませんでした。テキスト（.txt・.md）で保存し直すか、本文を貼り付けてください。"}), 400
     elif request.form.get("manuscript_text"):
         manuscript_text = request.form["manuscript_text"]
     else:
@@ -759,6 +824,10 @@ def start_job():
     if map_mode not in MAP_MODES or not map_renderer.enabled():
         map_mode = "ai" if not map_renderer.enabled() else "data"
 
+    short = storage_space.shortage(OUTPUT_DIR, target_count * (1 if candidate_mode == "single" else 2))
+    if short:
+        return jsonify({"error": short + "生成は始めていません。"}), 507
+
     # ジョブ作成
     job_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
     job_dir = OUTPUT_DIR / job_id
@@ -775,6 +844,7 @@ def start_job():
         "gemini_model": os.environ.get("GEMINI_IMAGE_MODEL") or DEFAULT_GEMINI_MODEL,
         # ハブの案件から開いた時の Trello カード（8文字）。作り直しにも引き継ぐ。
         "card": subscription_runtime.clean_card(request.form.get("card", "")),
+        **({"start_key": start_key} if start_key else {}),
     })
 
     _set_job_state(
@@ -884,9 +954,12 @@ def _run_missing_thread(job_id, plan):
         _set_job_state(job_id, status="running", phase=3, message="不足分の画像を再生成しています。", percent=50)
         manifest = retry_missing.generate(job_dir, plan,
             lambda phase, msg, pct: _set_job_state(job_id, status="running", phase=phase, message=msg, percent=pct))
-        _set_job_state(job_id, status="completed", percent=100, title=manifest.get("title", ""),
-                       succeeded=manifest["succeeded"], failed=manifest["failed"], cancelled=0,
-                       message=f"再生成完了: 保存済み {manifest['succeeded']}/{manifest['images_planned']}枚（失敗 {manifest['failed']}枚）")
+        message = f"再生成完了: 保存済み {manifest['succeeded']}/{manifest['images_planned']}枚（失敗 {manifest['failed']}枚）"
+        if manifest["failed"]:
+            message = f"{message} {_why_missing(manifest)}".strip()
+        _set_job_state(job_id, status="completed" if manifest["succeeded"] else "error", percent=100,
+                       title=manifest.get("title", ""), succeeded=manifest["succeeded"], failed=manifest["failed"],
+                       cancelled=0, message=message)
         _add_log(job_id, "system", f"不足分の再生成が完了（画像AI {plan.public['ai_images']}枚・地図 {plan.public['maps']}枚が対象）")
     except JobCancelled:
         _finish_cancelled(job_id)
@@ -894,7 +967,8 @@ def _run_missing_thread(job_id, plan):
         if Cancellation(job_dir).requested():
             _finish_cancelled(job_id)
         else:
-            _set_job_state(job_id, status="error", message="再生成を停止しました。完成画像は残っています。")
+            _set_job_state(job_id, status="error", message="再生成を停止しました。" + image_errors.run_message(
+                exc, "完成画像は残っています。少し待って、もう一度お試しください。"))
             _add_log(job_id, "error", "不足分の再生成エラー", str(exc)[:200])
     finally:
         _release_job_resources(job_id, "missing_retry")
@@ -933,6 +1007,9 @@ def retry_missing_images(job_id):
             supplied = body.get("plan_token") if isinstance(body, dict) else None
             if not isinstance(supplied, str) or not re.fullmatch(r"[a-f0-9]{64}", supplied) or not secrets.compare_digest(plan.public["plan_token"], supplied):
                 return jsonify({"error": "対象や設定が変わりました。もう一度、枚数と設定を確認してください。"}), 409
+            short = storage_space.shortage(OUTPUT_DIR, plan.public["count"])
+            if short:
+                return jsonify({"error": short}), 507
             run_id = secrets.token_hex(8)
             history = job_dir / "retry_history" / run_id
             history.mkdir(parents=True, exist_ok=False)
@@ -981,6 +1058,8 @@ def api_status(job_id):
 def api_items(job_id):
     """画像の生成状況スナップショット"""
     snapshot = _image_snapshot(OUTPUT_DIR / job_id)
+    for key in ("items", "edits"):  # 失敗の理由は、画面に出す時だけ短い日本語にする
+        snapshot[key] = [image_errors.shown(entry) for entry in snapshot[key]]
     return jsonify(snapshot)
 
 

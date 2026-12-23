@@ -69,20 +69,42 @@ def test_waiting_deploy_allows_cancel_but_sealed_deploy_does_not(guard):
     assert request(guard, path="/api/cancel/20261004_100000_abcdef")[0] == "503 Service Unavailable"
 
 
-@pytest.mark.parametrize("edit_status,busy", [("queued", True), ("running", True), ("ok", False), ("failed", False), ("interrupted", False)])
-def test_completed_job_with_running_image_edit_still_blocks_deploy(tmp_path, monkeypatch, edit_status, busy):
+def installed(tmp_path, monkeypatch, **extra):
     from deploy_guard import install
     monkeypatch.setenv("SECRET_KEY", "test-only")
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
-    output = tmp_path / "output"
-    job = output / "20261004_100000"
-    job.mkdir(parents=True)
-    (job / "job.json").write_text(json.dumps({"status": "completed"}), encoding="utf-8")
-    (job / "edits.json").write_text(json.dumps({"edits": [{"status": edit_status}]}), encoding="utf-8")
-    module = SimpleNamespace(app=Mock(), _jobs_lock=threading.RLock(), _jobs={}, OUTPUT_DIR=output,
-                             _run_pipeline_thread=Mock())
-    guard = install(module, tmp_path)
-    assert guard._busy() is busy
+    module = SimpleNamespace(app=Mock(), _jobs_lock=threading.RLock(), _jobs={}, _active_jobs=set(),
+                             OUTPUT_DIR=tmp_path / "output", _run_pipeline_thread=Mock(), **extra)
+    module.OUTPUT_DIR.mkdir()
+    return module, install(module, tmp_path)
+
+
+def test_completed_job_with_running_image_edit_still_blocks_deploy(tmp_path, monkeypatch):
+    import image_edit
+    monkeypatch.setattr(image_edit, "_LIVE", set())
+    module, guard = installed(tmp_path, monkeypatch)
+    assert not guard._busy()
+    image_edit._LIVE.add("edit")  # 終わった回の画像を、いま直している
+    assert guard._busy()
+    image_edit._LIVE.clear()
+    module._active_jobs.add("20261004_100000")
+    assert guard._busy()
+    module._active_jobs.clear()
+    assert not guard._busy()
+
+
+@pytest.mark.parametrize("name,text", [
+    ("job.json", json.dumps({"status": "running"})), ("job.json", "{broken"),
+    ("edits.json", json.dumps({"edits": [{"status": "queued"}, {"status": "running"}]})), ("edits.json", "{broken")])
+def test_leftover_records_do_not_keep_the_update_waiting(tmp_path, monkeypatch, name, text):
+    # 前のプロセスが残した「作成中」や読めない記録が1つあるだけで、更新が始まらず受付も止まったままだった
+    import image_edit
+    monkeypatch.setattr(image_edit, "_LIVE", set())
+    module, guard = installed(tmp_path, monkeypatch)
+    job = module.OUTPUT_DIR / "20261004_100000"
+    job.mkdir()
+    (job / name).write_text(text, encoding="utf-8")
+    assert guard.drain(SHA)["ready"]
 
 
 def test_generation_waits_without_render_timeout_then_retries_once(guard):
@@ -100,17 +122,10 @@ def test_generation_waits_without_render_timeout_then_retries_once(guard):
 
 
 def test_missing_retry_thread_is_counted_until_it_returns(tmp_path, monkeypatch):
-    from deploy_guard import install
-    monkeypatch.setenv("SECRET_KEY", "test-only")
-    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
-    output = tmp_path / "output"
-    output.mkdir()
     observations = []
     def retry():
         observations.append(guard._busy())
-    module = SimpleNamespace(app=Mock(), _jobs_lock=threading.RLock(), _jobs={}, OUTPUT_DIR=output,
-                             _run_pipeline_thread=Mock(), _run_missing_thread=retry)
-    guard = install(module, tmp_path)
+    module, guard = installed(tmp_path, monkeypatch, _run_missing_thread=retry)
     module._run_missing_thread()
     assert observations == [True]
     assert not guard._busy()
@@ -210,3 +225,70 @@ def test_hook_accepts_started_or_queued_without_ref(monkeypatch, status):
     call_hook("https://api.render.com/deploy/srv-test?key=fixture")
     with pytest.raises(ValueError):
         call_hook("https://api.render.com/deploy/srv-test?key=fixture&ref=" + SHA)
+
+
+# ----- 入れ替えを待っている間・受付を止めた後（2026-12-24） -----
+def refused(guard, **extra):
+    status, body = request(guard, **extra)
+    return json.loads(body)["error"] if status == "503 Service Unavailable" else None
+
+
+def test_short_saves_continue_while_waiting_for_a_running_generation(guard):
+    guard.jobs_busy.return_value = True
+    guard.generating = Mock(return_value=True)
+    guard.drain(SHA)
+    job = "20261004_100000_abcdef"
+    for path in (f"/api/cancel/{job}", f"/api/adopt/{job}", f"/api/selection/{job}", f"/production-history/{job}", f"/api/edit/{job}"):
+        assert refused(guard, path=path) is None, path
+    for path in ("/start", f"/api/retry-missing/{job}", f"/api/adopt/{job}/more", "/api/adopt/", f"/delete/{job}"):
+        assert "更新を準備しています" in refused(guard, path=path), path
+    assert refused(guard, method="DELETE", path=f"/api/adopt/{job}")
+    # 生成が終わった後まで1枚の手直しを受け続けると、入れ替えがいつまでも始まらない
+    guard.generating.return_value = False
+    assert refused(guard, path=f"/api/edit/{job}")
+    assert refused(guard, path=f"/api/adopt/{job}") is None
+
+
+def test_each_stage_tells_people_what_to_expect(guard):
+    guard.drain(SHA)
+    assert "新しい版に入れ替えています" in refused(guard, path="/api/adopt/20261004_100000_abcdef")
+    state = guard._read()
+    guard._save({**state, "phase": "error"})
+    assert "自動で元に戻ります" in refused(guard)
+
+
+@pytest.mark.parametrize("phase", ["sealed", "error"])
+def test_intake_reopens_when_the_replacement_never_comes(guard, phase):
+    guard.drain(SHA)
+    guard._save({**guard._read(), "phase": phase})
+    guard.clock = lambda: 1000 + 30 * 60
+    guard.tick()
+    assert refused(guard)
+    guard.clock = lambda: 1000 + 30 * 60 + 1
+    guard.tick()
+    assert refused(guard) is None
+    # 遅れて来た入れ替えは、もう一度ここへ聞きに来る。動いている仕事があれば待たせる
+    guard.jobs_busy.return_value = True
+    assert not guard.drain(SHA)["ready"]
+
+
+def test_unreadable_state_also_reopens(guard):
+    guard.file.write_text("{incomplete", encoding="utf-8")
+    written = guard.file.stat().st_mtime
+    guard.clock = lambda: written + 60
+    guard.tick()
+    assert refused(guard)
+    guard.clock = lambda: written + 30 * 60 + 1
+    guard.tick()
+    assert refused(guard) is None
+
+
+def test_waiting_reopens_only_without_a_way_to_retry(guard):
+    guard.jobs_busy.return_value = True
+    guard.drain(SHA)
+    guard.clock = lambda: 1000 + 3 * 60 * 60
+    guard.tick()
+    assert guard._read()["phase"] == "waiting"  # 生成が終わりしだい、自分で入れ替えを頼む
+    guard.hook = ""
+    guard.tick()
+    assert guard._read() is None

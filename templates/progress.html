@@ -81,6 +81,7 @@
     .figure-star:hover { box-shadow:0 0 0 2px #facc15; }
     .figure-open:focus-visible, .figure-star:focus-visible { outline:3px solid #7553c8; outline-offset:-3px; }
     .figure-open img { object-fit:contain; }
+    .figure-open img[data-preview] { visibility:hidden; } /* 読み込む前に「壊れた画像」の印を出さない */
     .figure-options[data-count="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .figure-options[data-count="1"] { grid-template-columns:minmax(0,560px); }
     #selectionTools select { max-width:100%; min-width:0; width:100%; }
@@ -553,14 +554,34 @@
     let retypeNotice = null;  // {idx, message} 作り直しを受け付けられなかった理由（そのカードに出す）
     function originalType(item) { return item.render === 'map' ? 'map' : (item.type || ''); }
     function retypesFor(filename) { return editsFor(filename).filter(e => e.action === 'retype'); }
-    function latestRetype(filename) {
-      const done = retypesFor(filename).filter(e => e.status === 'ok');
-      return done.length ? done[done.length - 1] : null;
+    function latestVersion(filename) {
+      const done = editsFor(filename).filter(e => e.status === 'ok');
+      return done.length ? done[done.length - 1].output : filename;
     }
-    // カードには、作り直した最新の版を出す（元の画像は拡大画面の「元の画像」に残る）
+    // 採用した版。2つ以上なら、後から作った方
+    function chosenVersion(filename) {
+      const chosen = editsFor(filename).filter(e => e.status === 'ok' && adoptedSet.has(e.output));
+      return chosen.length ? chosen[chosen.length - 1].output : adoptedSet.has(filename) ? filename : null;
+    }
+    // カードには、採用した版を出す。採用がまだなら、直した最新の版（元の画像は拡大画面の「元の画像」に残る）
     function displayFile(item) {
-      const latest = item.filename ? latestRetype(item.filename) : null;
-      return latest ? latest.output : item.filename;
+      return item.filename ? chosenVersion(item.filename) || latestVersion(item.filename) : item.filename;
+    }
+    // 採用した後に直した版があり、まだ採用していない
+    function hasNewerVersion(item) {
+      return isAdopted(item) && !adoptedSet.has(latestVersion(item.filename));
+    }
+    // その版の種類。別の種類で作り直した版（と、それを直した版）なら、その作り直しの記録を返す
+    function retypeOf(filename, output) {
+      const edits = editsFor(filename);
+      const seen = new Set();
+      let edit = edits.find(e => e.output === output);
+      while (edit && !seen.has(edit.output)) {
+        if (edit.action === 'retype') return edit;
+        seen.add(edit.output);
+        edit = edits.find(e => e.output === edit.source);
+      }
+      return null;
     }
     function retypeRowHtml(item) {
       const active = retypesFor(item.filename).filter(e => ['queued', 'running'].includes(e.status));
@@ -580,8 +601,21 @@
     function cardSignature(item) {
       const edits = item.filename ? editsFor(item.filename).map(e => e.status).join('') : '';
       const notice = retypeNotice && retypeNotice.idx === item.index ? retypeNotice.message : '';
-      return `${item.status}|${item.filename || ''}|${isAdopted(item)}|${edits}|${revisionSet.has(item.filename)}|${revisionBusy}|${notice}`;
+      const versions = item.filename ? `${displayFile(item)}|${adoptedVersionsOf(item.filename).length}` : '';
+      return `${item.status}|${item.filename || ''}|${versions}|${edits}|${revisionSet.has(item.filename)}|${revisionBusy}|${notice}|${item.error || ''}`;
     }
+
+    // 「画像を直す」を開いたか閉じたかを覚える（続けて直す人が、画像を開くたびに押さなくてよいように）
+    const EDIT_TOOLS_KEY = 'zukai.editTools.v1';
+    try {
+      const tools = document.getElementById('modalEditTools');
+      if (tools.addEventListener) {
+        tools.open = localStorage.getItem(EDIT_TOOLS_KEY) === 'open';
+        tools.addEventListener('toggle', () => {
+          try { localStorage.setItem(EDIT_TOOLS_KEY, tools.open ? 'open' : 'closed'); } catch (e) {}
+        });
+      }
+    } catch (e) {}
 
     // ===== 選定の絞り込み・前回の位置 =====
     const SELECTION_KEY = `zukai.selection.v1.${JOB_ID}`;
@@ -765,6 +799,7 @@
           <div class="px-2 py-1.5 bg-red-50">
             <p class="text-[10px] text-red-600 truncate">失敗</p>
             <p class="text-xs text-gray-700 truncate">${keypoint}</p>
+            ${item.error ? `<p class="figure-reason mt-1 text-[11px] leading-snug text-red-800">${escapeHtml(item.error)}</p>` : ''}
           </div>`;
       } else {
         // pending
@@ -775,34 +810,41 @@
           <div class="px-2 py-1.5 bg-white">
             <p class="text-[10px] text-gray-400 truncate">${section}</p>
             <p class="text-xs text-gray-500 truncate">${keypoint}</p>
+            ${status === 'interrupted' && item.error ? `<p class="figure-reason mt-1 text-[11px] leading-snug text-red-800">${escapeHtml(item.error)}</p>` : ''}
           </div>`;
       }
 
       // 番号（候補は「箇所番号＋案」）・採用の☆・手直しの版数
       const number = `${String(item.group ?? idx).padStart(3, '0')}${item.variant || ''}`;
       const adopted = isAdopted(item);
-      const otherVersion = adopted && !adoptedSet.has(displayFile(item));
+      const chosenCount = adopted ? adoptedVersionsOf(filename).length : 0;
       const edits = filename ? editsFor(filename) : [];
       const active = edits.filter(e => ['queued', 'running'].includes(e.status));
       const running = active.length > 0;
-      const shownRetype = filename ? latestRetype(filename) : null;
+      const shownRetype = filename ? retypeOf(filename, displayFile(item)) : null;
       const typeLabel = shownRetype ? `${RETYPE_LABELS[shownRetype.target_type] || ''}（作り直し）`
         : (item.variant || item.render === 'map') && item.variant_label ? item.variant_label : '';
       const typeBadge = typeLabel
         ? `<span class="figure-kind" title="${escapeHtml(typeLabel)}">${escapeHtml(typeLabel)}</span>` : '';
+      const simpleBadge = status === 'ok' && item.fallback && !shownRetype
+        ? '<span class="figure-version bg-orange-100 text-orange-900" title="AIの設計が返らなかったため、抜粋だけの簡単な指示で描いた絵です。内容を確かめ、合わない時は作り直してください。">簡易版</span>' : '';
       const retypeRow = status === 'ok' && filename && originalType(item) === 'map' ? retypeRowHtml(item) : '';
       const adoptBtn = status === 'ok' && filename
         ? `<button type="button" aria-label="${escapeHtml(number)} の採用" aria-pressed="${adopted}" title="採用する（もう一度押すと取り消し）" onclick="event.stopPropagation(); toggleCardAdopted(${idx})" class="figure-star">${adopted ? '★' : '☆'}</button>` : '';
-      const editBadge = edits.length
-        ? `<span class="figure-version ${running ? 'bg-yellow-100 text-amber-900' : 'bg-purple-100 text-purple-900'}">${running ? (active.some(e => e.action === 'retype') ? '作り直し中' : '直し中') : '直し' + edits.filter(e => e.status === 'ok').length}</span>` : '';
+      const doneEdits = edits.filter(e => e.status === 'ok').length;
+      const editFailed = !running && !adopted && edits.length > 0 && ['failed', 'interrupted'].includes(edits[edits.length - 1].status);
+      const editBadge = (running
+        ? `<span class="figure-version bg-yellow-100 text-amber-900">${active.some(e => e.action === 'retype') ? '作り直し中' : '直し中'}</span>`
+        : doneEdits ? `<span class="figure-version bg-purple-100 text-purple-900">直し${doneEdits}</span>` : '')
+        + (editFailed ? '<span class="figure-version bg-red-100 text-red-900" title="最後に頼んだ直しができませんでした。画像を開くと、理由と「同じ内容でもう一度」が出ます。">直しに失敗</span>' : '');
       const needsRevision = revisionSet.has(filename);
       const revisionButton = status === 'ok' && filename
         ? `<button type="button" onclick="toggleRevision(${idx})" aria-pressed="${needsRevision}" ${revisionBusy ? 'disabled' : ''} title="この候補に要修正の印を付けます。手直しや採用のあとも、自分で解除するまで残ります。" class="w-full border-t px-2 py-2 text-xs disabled:opacity-50 ${needsRevision ? 'bg-orange-100 border-orange-200 text-orange-900 font-semibold' : 'bg-gray-50 border-gray-100 text-gray-600 hover:bg-orange-50'}">${needsRevision ? '要修正 ✓（解除）' : '要修正にする'}</button>` : '';
       return `
         <div id="card-${idx}" ${grouped ? '' : `data-selection-anchor="${idx}"`} class="grid-card relative rounded-lg overflow-hidden border ${adopted ? 'border-amber-400 ring-2 ring-amber-300' : 'border-gray-200'} bg-white" data-status="${status}" data-sig="${escapeHtml(cardSignature(item))}" data-excerpt="${excerpt}" data-section="${section}" data-keypoint="${keypoint}" data-filename="${filename || ''}">
           <div class="figure-bar">
-            <span class="figure-label">${escapeHtml(number)}</span>${typeBadge}${editBadge}
-            ${otherVersion ? '<span class="figure-version bg-amber-100 text-amber-900">別版を採用</span>' : ''}${adoptBtn}
+            <span class="figure-label">${escapeHtml(number)}</span>${typeBadge}${simpleBadge}${editBadge}
+            ${chosenCount > 1 ? `<span class="figure-version bg-amber-100 text-amber-900" title="この画像は${chosenCount}つの版を採用しています。採用画像のZIPには全部入ります。">${chosenCount}版を採用</span>` : ''}${hasNewerVersion(item) ? '<span class="figure-version bg-amber-100 text-amber-900" title="採用した版より後に直した版があります。使う場合は、拡大してその版を採用してください。">新しい版あり</span>' : ''}${adoptBtn}
           </div>
           ${inner}
           ${retypeRow}
@@ -1070,7 +1112,9 @@
       try {
         const plan = await loadRetryPlan();
         if (!plan) return;
-        els.retrySummary.textContent = `再生成 ${plan.count}枚（画像AI ${plan.ai_images}枚・地図 ${plan.maps}枚）／完成済み ${plan.kept}枚を保持`;
+        const unplanned = plan.unplanned || [];
+        els.retrySummary.textContent = `再生成 ${plan.count}枚（画像AI ${plan.ai_images}枚・地図 ${plan.maps}枚）／完成済み ${plan.kept}枚を保持`
+          + (unplanned.length ? `／画像の指示が無く作れない ${unplanned.length}枚（No.${unplanned.slice(0, 8).join('・')}${unplanned.length > 8 ? 'ほか' : ''}）` : '');
         const quality = {low: '低', medium: '中', high: '高'}[plan.quality];
         els.retrySettings.textContent = `モデル：${plan.model}${quality ? ' ／ 画質：' + quality : ''} ／ 並列：${plan.concurrency}枚`;
         els.retryCost.textContent = plan.ai_images > 0
@@ -1217,7 +1261,7 @@
         if (versions.length) {
           for (const f of versions) await setAdopted(f, false, item.group ?? item.index);
         } else {
-          // カードに出ている版（作り直した版があればそれ）を採用する
+          // カードに出ている版（直した版があれば、その最新）を採用する
           await setAdopted(displayFile(item), true, item.group ?? item.index);
         }
       } catch (e) {
@@ -1258,18 +1302,22 @@
     }
 
     // ===== 完了通知（別タブ・他作業中でもデスクトップ通知を出す） =====
-    let _notified = false;
+    let _notified = false, sawWorking = false;
     if (window === window.top && "Notification" in window && Notification.permission === "default") {
       Notification.requestPermission();  // 初回だけ許可を確認
     }
-    function notifyCompleted(state) {
-      if (_notified) return;
+    function notifyFinished(state) {
+      if (_notified || !sawWorking) return;  // 終わっている回を開き直しただけの時は知らせない
+      const done = state.status === 'completed';
+      if (!done && !['error', 'interrupted'].includes(state.status)) return;
       _notified = true;
-      document.title = "✅ 生成完了 - 図解スタジオ";
+      document.title = done ? "✅ 生成完了 - 図解スタジオ" : "⚠ 途中で止まりました - 図解スタジオ";
+      const failed = Number(state.failed) || 0;
       try {
         if ("Notification" in window && Notification.permission === "granted") {
-          const n = new Notification("図解スタジオ ✅ 生成完了", {
-            body: `成功 ${state.succeeded ?? "?"} 枚。ZIPのダウンロードを忘れずに！`,
+          const n = new Notification(done ? "図解スタジオ ✅ 生成完了" : "図解スタジオ ⚠ 途中で止まりました", {
+            body: done ? `成功 ${state.succeeded ?? "?"} 枚${failed ? `・失敗 ${failed} 枚` : ''}。画像を見比べて採用してください。`
+              : '画面を開いて、理由と続け方を確かめてください。',
           });
           n.onclick = () => { window.focus(); n.close(); };
         }
@@ -1360,12 +1408,10 @@
         const badgeColor = state.status === 'completed' && Number(state.failed) > 0 ? 'bg-amber-50 text-amber-800' : colorMap[state.status];
         els.statusBadge.className = `flex-shrink-0 inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium ${badgeColor || 'bg-gray-100 text-gray-700'}`;
 
-        if (state.status === 'completed') {
-          stopped = true;
-          notifyCompleted(state);
-        }
+        if (['queued', 'running'].includes(state.status)) sawWorking = true;
         if (terminalStatuses.has(state.status)) {
           stopped = true;
+          notifyFinished(state);
           if (!retryChecked) {
             retryChecked = true;
             try { await loadRetryPlan(); } catch (e) { retryError(e); }
@@ -1491,7 +1537,7 @@
       document.getElementById('modalSection').textContent = (item && item.section) || '';
       document.getElementById('modalExcerpt').textContent = (item && item.excerpt) || '';
       const notes = (item && item.notes) || [];
-      document.getElementById('modalNotes').textContent = notes.length ? '地図のメモ: ' + notes.join(' / ') : '';
+      document.getElementById('modalNotes').textContent = notes.length ? (item.render === 'map' ? '地図のメモ: ' : '注意: ') + notes.join(' / ') : '';
       document.getElementById('instructText').value = modalDrafts.get(filename) || '';
       document.getElementById('editStatus').textContent = '';
       document.getElementById('modalRevisionError').classList.toggle('hidden', true);
@@ -1573,7 +1619,7 @@
           return `<div class="flex-shrink-0 w-32 h-20 rounded-lg bg-yellow-50 border border-yellow-300 flex items-center justify-center text-[11px] text-yellow-700">${escapeHtml(v.label)}：${v.status === 'queued' ? '順番待ち' : '処理中'}…</div>`;
         }
         if (['failed', 'interrupted'].includes(v.status)) {
-          return `<div class="flex-shrink-0 w-32 h-20 rounded-lg bg-red-50 border border-red-300 p-1 text-[10px] text-red-700 overflow-hidden" title="${escapeHtml(v.error || '')}">${escapeHtml(v.label)}：${v.status === 'interrupted' ? '中断' : '失敗'}<br>${escapeHtml((v.error || '').substring(0, 60))}</div>`;
+          return `<div class="flex-shrink-0 w-48 rounded-lg bg-red-50 border border-red-300 p-1.5 text-left text-[11px] leading-snug text-red-800"><p class="font-semibold">${escapeHtml(v.label)}：${v.status === 'interrupted' ? '中断' : '失敗'}</p>${v.instruction ? `<p class="truncate text-gray-600" title="${escapeHtml(v.instruction)}">「${escapeHtml(v.instruction)}」</p>` : ''}<p>${escapeHtml(v.error || '')}</p>${editTriedAgain(v, edits) ? '' : `<button type="button" onclick="repeatEdit('${escapeHtml(v.id)}')" class="mt-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-100">同じ内容でもう一度</button>`}</div>`;
         }
         return `<button type="button" onclick="showVersion('${v.output}')" class="flex-shrink-0 w-32 rounded-lg overflow-hidden border-2 ${active ? 'border-purple-500' : 'border-transparent'}"><img src="${imageUrl(v.output)}" class="w-32 h-[4.5rem] object-cover" loading="lazy"><span class="block text-[10px] text-gray-600 py-0.5">${star}${escapeHtml(v.label)}</span></button>`;
       }).join('');
@@ -1611,10 +1657,7 @@
     }
 
     function adoptedVersion() {
-      if (!modalState) return null;
-      const source = modalState.source;
-      return adoptedSet.has(source) ? source :
-        editsFor(source).find(edit => edit.status === 'ok' && adoptedSet.has(edit.output))?.output;
+      return modalState ? chosenVersion(modalState.source) : null;
     }
     function showAdoptedVersion() {
       const output = adoptedVersion();
@@ -1624,6 +1667,30 @@
       if (!modalState) return;
       modalState.shown = output;
       renderModal();
+    }
+
+    // 失敗・中断した手直しと同じ頼み方の新しい1件が、もう出ているか（出ていれば「もう一度」を出さない）
+    function editTriedAgain(failed, edits) {
+      const same = e => e.source === failed.source && e.action === failed.action
+        && (e.instruction || '') === (failed.instruction || '') && (e.target_type || '') === (failed.target_type || '');
+      return edits.slice(edits.indexOf(failed) + 1).some(same);
+    }
+    async function repeatEdit(id) {
+      const failed = editsList.find(e => e.id === id);
+      if (!failed || !modalState) return;
+      const source = modalState.source;
+      try {
+        const data = await postJson(`/api/edit/${JOB_ID}`, { source: failed.source, action: failed.action,
+          instruction: failed.instruction || '', target_type: failed.target_type || '' });
+        editsList = data.edits || editsList;
+        if (modalState && modalState.source === source && data.edit) modalState.pending = data.edit.output;
+      } catch (e) {
+        editError(e.message);
+        return;
+      }
+      renderModal();
+      rebuildGrid(Object.values(knownItems));
+      scheduleEditPoll();
     }
 
     async function toggleShownAdopted() {

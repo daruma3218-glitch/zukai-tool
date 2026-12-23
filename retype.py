@@ -13,7 +13,9 @@ import re
 from pathlib import Path
 
 import generator
+import image_errors
 import prompter
+from image_resources import SaveFailed
 from utils import get_anthropic_client, load_json, save_json
 
 TARGETS = ("diagram", "illustration", "realphoto", "map")
@@ -135,23 +137,26 @@ def design(item: dict, target: str, settings: dict, output_name: str, client=Non
 
 def generate(entry: dict, images_dir: Path, settings: dict) -> tuple:
     """1枚を生成時と同じ設定で作る。戻り値 (成功, エラー文)。"""
-    results = generator.run_parallel_generation(
-        prompts=[entry], output_dir=Path(images_dir), provider=settings["provider"],
-        openai_model=settings["openai_model"], openai_quality=settings["openai_quality"],
-        gemini_model=settings["gemini_model"], concurrency=1)
+    try:
+        results = generator.run_parallel_generation(
+            prompts=[entry], output_dir=Path(images_dir), provider=settings["provider"],
+            openai_model=settings["openai_model"], openai_quality=settings["openai_quality"],
+            gemini_model=settings["gemini_model"], concurrency=1)
+    except SaveFailed as exc:
+        return False, str(exc.__cause__ or exc)
     result = results[0] if results else {}
     return bool(result.get("success")), str(result.get("error") or "")
 
 
 def friendly_error(error: str) -> str:
-    """よくある失敗を、次に何をすればよいかが分かる言葉にする（元の文は後ろに残す）。"""
+    """よくある失敗を、次に何をすればよいかが分かる言葉にする。"""
     text = str(error or "")
     lower = text.lower()
     if "policy" in lower or "safety" in lower or "moderation" in lower:
         return "画像AIの安全確認で止まりました。別の種類を選ぶか、元の画像を「指示して直す」でお試しください。"
     if "worker" in lower or "subscription" in lower or "サブスク" in text:
         return "ASTRA（設計役）に届きませんでした。少し待ってから、もう一度お試しください。"
-    return text[:200] or "作り直しに失敗しました。もう一度お試しください。"
+    return image_errors.plain(text, "作り直しに失敗しました。もう一度お試しください。")[:200]
 
 
 def run(job_dir: Path, item: dict, target: str, settings: dict, output_name: str, client=None) -> tuple:

@@ -216,6 +216,9 @@ test('番号と拡大内の移動は候補単位と箇所単位を区別し、�
   p.run("seekModal('revision')");
   assert.equal(p.run('modalState.idx'), 4);
   assert.equal(p.element('modalFlagged').disabled, true);
+  assert.equal(p.run('modalState.shown'), 'diagram_4__e1.png'); // 採用した版を、開いた時から出す
+  assert.equal(p.element('modalChosenVersion').classList.contains('hidden'), true);
+  p.run("showVersion('diagram_4.png')");
   assert.equal(p.element('modalChosenVersion').classList.contains('hidden'), false);
   p.run('showAdoptedVersion()');
   assert.equal(p.run('modalState.shown'), 'diagram_4__e1.png');

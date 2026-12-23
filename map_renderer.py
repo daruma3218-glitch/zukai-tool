@@ -31,7 +31,7 @@ from pathlib import Path
 
 from contextlib import closing
 from PIL import Image, ImageDraw, ImageFont
-from image_resources import limited_image_task
+from image_resources import SaveFailed, limited_image_task
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "geodata" / "countries.json"
@@ -648,6 +648,8 @@ def render_map_file(spec, output_path: Path, excerpt: str = "", allowed_terms=No
             temp_path = Path(temp.name)
         image.save(temp_path, format="PNG")
         os.replace(temp_path, output_path)
+    except OSError as exc:
+        raise SaveFailed.of(exc) from exc
     finally:
         image.close()
         if temp_path is not None:

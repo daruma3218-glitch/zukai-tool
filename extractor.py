@@ -15,6 +15,7 @@ from typing import Callable, Optional
 import anthropic
 
 import type_feedback
+from subscription_runtime import RequestCancelled
 from utils import claude_query, parse_json_object, parse_json_array
 
 
@@ -134,6 +135,12 @@ JSONのみ返すこと。"""
             "summary": manuscript_text[:200],
         }
     return data
+
+
+def _usable(text: str) -> list:
+    """返ってきた一覧のうち、原稿の抜粋がある項目だけ。"""
+    return [item for item in parse_json_array(text)
+            if isinstance(item, dict) and str(item.get("excerpt") or "").strip()]
 
 
 def extract_visual_points(
@@ -262,7 +269,7 @@ map_focus と map_alt は type が map の項目だけに付ける。
 
     log("extractor", f"視覚化ポイントを抽出中（目標 {target_count} 個）...")
     result = claude_query(client, query, system, max_tokens=16000, model=CLAUDE_MODEL, workload="diagram_selection", cancel_check=cancel_check)
-    excerpts = parse_json_array(result)
+    excerpts = _usable(result)
     log("extractor", f"1回目の抽出: {len(excerpts)} 個")
 
     # 不足していれば追加リクエストで補充
@@ -296,8 +303,16 @@ JSON配列のみで返すこと:
   {{"index": {len(excerpts) + 1}, "excerpt": "...", "section": "...", "type": "...", "keypoint": "...", "allowed_terms": ["..."]}}
 ]"""
         log("extractor", f"補充リクエスト（残り {remaining} 個）...")
-        result2 = claude_query(client, supplement_query, system, max_tokens=10000, model=CLAUDE_MODEL, workload="diagram_selection", cancel_check=cancel_check)
-        extra = parse_json_array(result2)
+        try:
+            result2 = claude_query(client, supplement_query, system, max_tokens=10000, model=CLAUDE_MODEL, workload="diagram_selection", cancel_check=cancel_check)
+        except RequestCancelled:
+            raise
+        except Exception as exc:
+            if not excerpts:
+                raise
+            log("warn", f"補充の依頼が返りませんでした。抜き出せた {len(excerpts)} 個で続けます", str(exc)[:200])
+            break
+        extra = _usable(result2)
         log("extractor", f"補充結果: {len(extra)} 個追加")
         if not extra:
             break
@@ -352,16 +367,10 @@ JSON配列のみで返すこと:
     log("extractor", f"最終抽出数: {len(final)} 個")
     limit_maps(final, user_instructions, log)
 
-    # 不足分をダミーで埋める（保険）
-    while len(final) < target_count:
-        idx = len(final) + 1
-        final.append({
-            "index": idx,
-            "excerpt": title,
-            "section": sections[0] if sections else title,
-            "type": "illustration",
-            "keypoint": title[:30],
-            "allowed_terms": [],
-        })
-
+    # 足りない分を題名だけの項目で埋めない。中身の無い絵が並び、画像代だけがかかっていた（2026-12-24）
+    if not final:
+        raise RuntimeError("原稿から図にする箇所を抜き出せませんでした。画像はまだ作っていないので、画像の料金はかかっていません。"
+                           "少し待って「設定を直して作り直す」からもう一度お試しください。")
+    if len(final) < target_count:
+        log("warn", f"抜き出せたのは {len(final)} 個でした（目標 {target_count} 個）。この数で続けます")
     return final

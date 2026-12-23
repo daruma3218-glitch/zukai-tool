@@ -24,6 +24,11 @@ def home():
                            default_openai_model="gpt-image-2.6", retention_notice="")
 
 
+# 画面が行き先として使う名前だけを置く（開かない）
+for path, name in [("/progress/<job_id>", "progress_page"), ("/materials/diagram/<job_id>", "material_progress")]:
+    app.add_url_rule(path, name, lambda **values: "")
+
+
 def main(output):
     output.mkdir(parents=True, exist_ok=True)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)

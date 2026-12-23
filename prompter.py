@@ -14,6 +14,7 @@ import anthropic
 
 from utils import claude_query, parse_json_array
 from job_control import JobCancelled, check_cancel
+from subscription_runtime import SubscriptionUnavailable
 
 
 # プロンプト・図解設計はASTRA（センテンスつくーると同方針）。
@@ -263,27 +264,29 @@ JSON配列のみで返すこと（マークダウン禁止）:
                 p["no_text"] = True  # generator 側の最終テキスト方針にも波及させる
             merged.append(p)
         else:
-            # フォールバック: 簡易プロンプトを生成（テキストなし安全モード）
-            ex_text = ex.get("excerpt", "")[:100]
-            t = ex.get("type", "illustration")
-            fallback_prompt = (
-                f"A {t} representing: {ex_text}. "
-                "Simple, clear visual style. "
-                "No text in image. Purely visual, no labels, no numbers. "
-                "No title text. 16:9 landscape orientation."
-            )
-            merged.append({
-                "index": idx,
-                "prompt": fallback_prompt,
-                "section": ex.get("section", ""),
-                "excerpt": ex.get("excerpt", ""),
-                "type": t,
-                "keypoint": ex.get("keypoint", ""),
-                "allowed_terms": ex.get("allowed_terms", []),
-                "fallback": True,  # ASTRA の設計が返らなかった印（1枚の作り直しはこの印で止める）
-                **({"no_text": True} if no_text_mode else {}),
-            })
+            merged.append(_simple_design(ex, no_text_mode))
     return merged
+
+
+def _simple_design(ex: dict, no_text_mode: bool) -> dict:
+    """設計が返らなかった1件の、抜粋だけの簡単な指示（テキストなし安全モード）。"""
+    t = ex.get("type", "illustration")
+    return {
+        "index": ex.get("index"),
+        "prompt": (
+            f"A {t} representing: {(ex.get('excerpt') or '')[:100]}. "
+            "Simple, clear visual style. "
+            "No text in image. Purely visual, no labels, no numbers. "
+            "No title text. 16:9 landscape orientation."
+        ),
+        "section": ex.get("section", ""),
+        "excerpt": ex.get("excerpt", ""),
+        "type": t,
+        "keypoint": ex.get("keypoint", ""),
+        "allowed_terms": ex.get("allowed_terms", []),
+        "fallback": True,  # ASTRA の設計が返らなかった印（1枚の作り直しはこの印で止める・画面にも断り書きを出す）
+        **({"no_text": True} if no_text_mode else {}),
+    }
 
 
 def generate_all_prompts(
@@ -308,12 +311,7 @@ def generate_all_prompts(
     if map_mode == "data":
         log("prompter", "地図: 画像AIを使わず、実際の地図データで描く")
 
-    # 10 件ずつバッチに分割
-    batches = []
-    for i in range(0, len(excerpts), BATCH_SIZE):
-        batches.append(excerpts[i:i + BATCH_SIZE])
-
-    log("prompter", f"{len(excerpts)} 件を {len(batches)} バッチに分割（同時 {max_workers} 並列 / モデル {CLAUDE_MODEL}）")
+    log("prompter", f"{len(excerpts)} 件を {-(-len(excerpts) // BATCH_SIZE)} バッチに分割（同時 {max_workers} 並列 / モデル {CLAUDE_MODEL}）")
     if (worldview_preset or "").strip() in WORLDVIEW_PRESETS:
         log("prompter", f"世界観プリセット適用: {worldview_preset}（人物・背景・通貨を強制指定）")
     else:
@@ -321,55 +319,55 @@ def generate_all_prompts(
     if no_text_mode:
         log("prompter", "文字なし版（テロップ用）: ON — 画像内テキストを全面禁止")
 
-    all_results = [None] * len(excerpts)
-    completed_batches = 0
+    answers = {}      # 番号 → 返ってきた設計
+    unavailable = []  # AI が使えなかった時の例外
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_batch = {
-            executor.submit(generate_prompts_batch, client, batch, title,
-                            user_instructions, worldview_preset, no_text_mode,
-                            candidate_mode, map_mode, cancel_check): idx
-            for idx, batch in enumerate(batches)
-        }
-        for future in as_completed(future_to_batch):
-            batch_idx = future_to_batch[future]
-            try:
-                check_cancel(cancel_check)
-                results = future.result()
-                # 元の順序に戻す
-                for r in results:
-                    orig_idx = r.get("index", 0) - 1
-                    if 0 <= orig_idx < len(all_results):
-                        all_results[orig_idx] = r
-                completed_batches += 1
-                log("prompter", f"バッチ {completed_batches}/{len(batches)} 完了（{len(results)} 件）")
-            except JobCancelled:
-                for pending in future_to_batch:
-                    pending.cancel()
-                raise
-            except Exception as e:
-                log("error", f"バッチ {batch_idx} 失敗: {str(e)[:100]}")
+    def ask(items):
+        """items を10件ずつの束で頼み、返った設計を answers に入れる。"""
+        batches = [items[i:i + BATCH_SIZE] for i in range(0, len(items), BATCH_SIZE)]
+        completed = 0
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(generate_prompts_batch, client, batch, title,
+                                user_instructions, worldview_preset, no_text_mode,
+                                candidate_mode, map_mode, cancel_check): number
+                for number, batch in enumerate(batches, 1)
+            }
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                try:
+                    check_cancel(cancel_check)
+                    results = future.result()
+                    answers.update({r.get("index"): r for r in results if not r.get("fallback")})
+                    completed += 1
+                    log("prompter", f"バッチ {completed}/{len(batches)} 完了（{len(results)} 件）")
+                except JobCancelled:
+                    for pending in futures:
+                        pending.cancel()
+                    raise
+                except Exception as e:
+                    log("error", f"バッチ {futures[future]} 失敗: {str(e)[:100]}")
+                    if isinstance(e, SubscriptionUnavailable):
+                        unavailable.append(e)
+                        if not completed:  # 1つも返らないうちに使えないと分かったら、残りの束は待たせない
+                            for pending in futures:
+                                pending.cancel()
 
+    ask(excerpts)
+    missing = [ex for ex in excerpts if ex.get("index") not in answers]
+    if missing and (answers or not unavailable):
+        log("prompter", f"設計が返らなかった {len(missing)} 件を、もう1回だけ頼みます")
+        ask(missing)
+        missing = [ex for ex in excerpts if ex.get("index") not in answers]
     check_cancel(cancel_check)
-    # None を埋める（フォールバック）
-    final = []
-    for i, r in enumerate(all_results):
-        if r is None:
-            ex = excerpts[i] if i < len(excerpts) else {}
-            ex_text = ex.get("excerpt", "")[:100]
-            t = ex.get("type", "illustration")
-            final.append({
-                "index": i + 1,
-                "prompt": (
-                    f"A {t} representing: {ex_text}. "
-                    "Simple visual. Japanese text only. No title. 16:9."
-                ),
-                "section": ex.get("section", ""),
-                "excerpt": ex.get("excerpt", ""),
-                "type": t,
-                "keypoint": ex.get("keypoint", ""),
-            })
-        else:
-            final.append(r)
-
-    return final
+    # 以前は、設計が全部返らなくても簡単な指示に置き換えて画像AIへ頼み、「完了」になっていた（2026-12-24）
+    if len(missing) * 2 > len(excerpts):
+        if unavailable:
+            raise unavailable[-1]
+        raise RuntimeError(f"AIの設計が返らなかったため、画像を作る前に止めました（{len(excerpts)}件のうち{len(missing)}件）。"
+                           "画像の料金はかかっていません。少し待って「設定を直して作り直す」からもう一度お試しください。")
+    if missing:
+        log("warn", f"設計が返らなかった {len(missing)} 件は、抜粋だけの簡単な指示で描きます",
+            "番号 " + "・".join(str(ex.get("index")) for ex in missing[:30]))
+    return [answers.get(ex.get("index")) or _simple_design(ex, no_text_mode) for ex in excerpts]

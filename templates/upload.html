@@ -465,6 +465,7 @@
   </div>
 
   <script src="{{ url_for('static', filename='studio_home.js', v='20261215') }}"></script>
+  <script src="{{ url_for('static', filename='start_key.js', v='20261224') }}"></script>
   {% if not history_only %}
   <script>
     const dropZone = document.getElementById('dropZone');
@@ -798,6 +799,14 @@
     restoreJobSettings();
 
     // フォーム送信
+    const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
+    window.addEventListener('pageshow', e => {
+      if (!e.persisted) return;
+      // 生成の画面から「戻る」で帰ってきた時。次に押すのは新しい回なので、番号を付け直して押せるように戻す
+      startKeys.clear();
+      submitting = false; updateInputReadiness();
+      submitText.textContent = '図解を一気に生成する';
+    });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (submitBtn.disabled) return;
@@ -807,6 +816,7 @@
       saveSettings();
 
       const formData = new FormData(form);
+      formData.set('start_key', startKeys.of(formData));
       try {
         const res = await fetch('/start', { method: 'POST', body: formData });
         const data = await res.json();
@@ -819,7 +829,7 @@
         }
         window.location.href = inMaterials ? '/materials/diagram/jobs/' + encodeURIComponent(data.job_id) : data.redirect;
       } catch (err) {
-        errorBox.textContent = '通信エラー: ' + err.message;
+        errorBox.textContent = '通信が途切れました。もう一度押してください（すでに始まっていれば、その生成の画面を開きます）。';
         errorBox.classList.remove('hidden');
         submitting = false; updateInputReadiness();
         submitText.textContent = '図解を一気に生成する';

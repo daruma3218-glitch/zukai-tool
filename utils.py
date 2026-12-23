@@ -168,5 +168,25 @@ def load_json(path: Path, default=None):
         return default if default is not None else {}
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):  # 途中で切れた日本語（UnicodeDecodeError）も、読めない記録として扱う
         return default if default is not None else {}
+
+
+def decode_text(raw: bytes):
+    """原稿ファイル（.txt）の文字。読めなければ None（2026-12-24）。
+
+    以前は UTF-8 で読めない文字を黙って捨てていて、Windows のメモ帳で古い形式で保存した原稿は、
+    日本語がほとんど消えたまま生成が始まることがあった。
+    """
+    try:
+        return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    loose = raw.decode("utf-8", errors="ignore")
+    if len(raw) - len(loose.encode("utf-8")) <= len(raw) // 200:
+        return loose  # ごく一部だけ壊れた UTF-8。今までどおり、その文字だけを除く
+    try:
+        text = raw.decode("cp932")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in text else text  # 文書や画像など、文字のファイルでない物がたまたま読めた時

@@ -16,8 +16,16 @@ import time
 import urllib.request
 
 CONTROL_PATH = "/_ops/deploy/drain"
-TERMINAL = {"completed", "error", "failed", "cancelled", "interrupted"}
 MESSAGE = "更新を準備しています。実行中の生成が完了するまで待機し、自動で更新します。保存済みの結果は閲覧・ダウンロードできます。"
+SEALED_MESSAGE = "スタジオを新しい版に入れ替えています（5分ほど）。保存済みの内容は見られます。終わってから、もう一度お試しください。"
+STUCK_MESSAGE = "更新がうまく進まず、受付を止めています。30分ほどで自動で元に戻ります。急ぐ時は管理者に連絡してください。"
+# 入れ替えの直前に受付を止めてから、この時間が過ぎても新しい版に替わらなければ、入れ替えは失敗したとみて受付を開け直す。
+# 開け直した後に遅れて入れ替えが来ても、Pre-Deploy がもう一度ここへ聞きに来て、動いている仕事の終わりを待つ
+REOPEN_SECONDS = 30 * 60
+# 入れ替えを待っている間（ほかの人の生成が終わるまで）も受ける、短く終わる保存と中止。直前（sealed）は全部断る
+_JOB = r"[A-Za-z0-9_-]+"
+SHORT_SAVES = re.compile(rf"/api/(?:cancel|adopt|selection)/{_JOB}|/production-history/{_JOB}")
+ONE_IMAGE = re.compile(rf"/api/edit/{_JOB}")
 
 
 def signature(secret, timestamp, body):
@@ -44,13 +52,14 @@ def call_hook(url):
 
 class DeployGuard:
     def __init__(self, application, root, secret, commit, instance, jobs_busy,
-                 hook="", clock=time.time, trigger=call_hook):
+                 hook="", clock=time.time, trigger=call_hook, generating=lambda: False):
         self.application = application
         self.root = Path(root)
         self.file = self.root / ".deploy-guard.json"
         self.secret, self.commit, self.instance = secret, commit, instance
         self.jobs_busy, self.hook = jobs_busy, hook
         self.clock, self.trigger = clock, trigger
+        self.generating = generating
         self.lock = threading.RLock()
         self.writes = self.background = 0
         with self.lock:
@@ -108,19 +117,39 @@ class DeployGuard:
                          "retry_after": self.clock() + 90}
             ready = not self._busy()
             if ready:
-                state["phase"] = "sealed"
+                state.update(phase="sealed", closed_at=self.clock())
             self._save(state)
             return {"ready": ready, "retry": bool(self.hook), "phase": state["phase"]}
+
+    def _abandoned(self, state):
+        """受付を止めたまま、入れ替えが来なくなっているか。
+
+        以前は、受付を止めた後に入れ替えが失敗すると、人が気づいて出し直すまで誰も使えなかった（2026-12-24）。
+        """
+        if state["phase"] == "waiting":  # 自分で出し直す手段が無い時だけ。有れば、生成が終わりしだい出し直す
+            since = None if self.hook else state.get("requested_at")
+        elif state.get("reason") == "unreadable_state":  # 記録そのものが読めない時は、最後に書かれた時刻から数える
+            try:
+                since = self.file.stat().st_mtime
+            except OSError:
+                since = None
+        else:
+            since = state.get("closed_at")
+        return isinstance(since, (int, float)) and self.clock() - since > REOPEN_SECONDS
 
     def tick(self):
         with self.lock:
             state = self._read()
+            if state and self._abandoned(state):
+                self.file.unlink(missing_ok=True)
+                logging.error("The update did not arrive after intake was closed; intake reopened on the current version")
+                return
             if (not state or state["phase"] != "waiting" or not self.hook
                     or self.clock() < state["retry_after"] or self._busy()):
                 return
             # Seal before requesting replacement; never admit a job between
             # the idle check and the platform accepting a deploy.
-            state["phase"] = "sealed"
+            state.update(phase="sealed", closed_at=self.clock())
             state["attempts"] += 1
             self._save(state)
         try:
@@ -143,6 +172,14 @@ class DeployGuard:
                 self.tick()
             except Exception:
                 logging.error("Deployment state check failed; manual inspection required")
+
+    def _may_save(self, state, method, path):
+        """入れ替え待ちの間に受けてよい保存か。1枚の手直しは、一括の生成がまだ続いている間だけ受ける
+        （どのみち入れ替えは始まらない。生成が終わった後まで受けると、入れ替えがいつまでも始まらない）。
+        ログイン・送信元・回の有無は、通した先のアプリが確かめる。"""
+        if state.get("phase") != "waiting" or method != "POST":
+            return False
+        return bool(SHORT_SAVES.fullmatch(path) or (ONE_IMAGE.fullmatch(path) and self.generating()))
 
     @staticmethod
     def response(start, code, data):
@@ -175,13 +212,10 @@ class DeployGuard:
             return self.application(environ, start)
         with self.lock:
             state = self._read()
-            # A waiting deployment must still let people stop their own job.
-            # The application validates login, CSRF and the job; sealed stays closed.
-            cancel_while_waiting = (state and state.get("phase") == "waiting"
-                                    and method == "POST" and re.fullmatch(r"/api/cancel/[A-Za-z0-9_-]+", path))
-            if (state and not cancel_while_waiting) or not self.root.is_dir():
+            if not self.root.is_dir() or (state and not self._may_save(state, method, path)):
+                message = {"sealed": SEALED_MESSAGE, "error": STUCK_MESSAGE}.get((state or {}).get("phase"), MESSAGE)
                 return self.response(start, "503 Service Unavailable",
-                                     {"ok": False, "code": "deployment_pending", "error": MESSAGE})
+                                     {"ok": False, "code": "deployment_pending", "error": message})
             self.writes += 1
         def respond():
             result = None
@@ -199,25 +233,25 @@ class DeployGuard:
 
 
 def install(module, root):
-    def jobs_busy():
+    import image_edit
+
+    def generating():
         with module._jobs_lock:
-            if any(state.get("status") not in TERMINAL for state in module._jobs.values()):
-                return True
-        for directory in module.OUTPUT_DIR.iterdir():
-            if not directory.is_dir():
-                continue
-            path = directory / "job.json"
-            if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("status") not in TERMINAL:
-                return True
-            edits = directory / "edits.json"
-            if edits.exists() and any(edit.get("status") in {"queued", "running"} for edit in
-                                      json.loads(edits.read_text(encoding="utf-8")).get("edits", [])):
-                return True
-        return False
+            return bool(module._active_jobs)
+
+    def jobs_busy():
+        """いま、このプロセスが受け持っている生成か手直しがあるか。
+
+        この本番は1プロセスで、前のプロセスが残した「生成中」は起動の時に「中断」へ直してある。だから保存された
+        記録ではなく、動いている仕事そのものを数える。以前は全部の回の記録を読んでいて、読めない記録や書き残した
+        「生成中」が1つあるだけで、誰も使っていなくても更新がいつまでも始まらず、受付も止まったままだった（2026-12-24）。
+        """
+        return generating() or image_edit.running_edits() > 0
+
     guard = DeployGuard(module.app, root, os.environ["SECRET_KEY"],
                         os.environ.get("RENDER_GIT_COMMIT", "local"),
                         os.environ.get("RENDER_INSTANCE_ID", f"local-{os.getpid()}"),
-                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""))
+                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""), generating=generating)
     module._run_pipeline_thread = guard.background_task(module._run_pipeline_thread)
     if hasattr(module, "_run_missing_thread"):
         module._run_missing_thread = guard.background_task(module._run_missing_thread)

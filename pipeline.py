@@ -20,16 +20,23 @@ from extractor import analyze_manuscript, extract_visual_points
 from prompter import generate_all_prompts, CANDIDATE_MODES, MAP_MODES
 import candidates
 import map_renderer
+import storage_space
 import type_feedback
-from job_control import check_cancel
+from job_control import JobCancelled, check_cancel
 from image_resources import IMAGE_TASK_LIMIT
+from subscription_runtime import SubscriptionUnavailable
 from generator import (
+    redo_brief_failures,
     run_parallel_generation,
     DEFAULT_CONCURRENCY,
     PROVIDER_NANOBANANA,
     PROVIDER_GPT_IMAGE,
     VALID_PROVIDERS,
 )
+
+
+AI_STOPPED = ("AI（原稿の読み取り・図の設計）が応答しなかったため、画像を作る前に止めました。画像の料金はかかっていません。"
+              "少し待って「設定を直して作り直す」からもう一度お試しください。続く時は管理者に連絡してください。")
 
 
 class DiagramPipeline:
@@ -129,8 +136,30 @@ class DiagramPipeline:
             except OSError as exc:
                 self._log("warn", "画像の進捗を保存できませんでした", str(exc))
 
+    def _settle_unfinished(self):
+        """途中で止まった回の、描かずに残った画像を「待機中」のままにしない。"""
+        with self._items_lock:
+            left = [item for item in self._items.values() if item.get("status") not in ("ok", "failed")]
+            for item in left:
+                item.update(status="interrupted", success=False)
+        if left:
+            self._dump_progress_snapshot()
+
     # ---- メインフロー ----
     def run(self) -> dict:
+        try:
+            return self._run()
+        except JobCancelled:
+            raise
+        except SubscriptionUnavailable as exc:
+            self._log("error", "AIが応答しなかったため、画像を作る前に止めました", str(exc)[:300])
+            self._settle_unfinished()
+            raise RuntimeError(AI_STOPPED) from exc
+        except Exception:
+            self._settle_unfinished()
+            raise
+
+    def _run(self) -> dict:
         check_cancel(self.cancel_check)
         client = get_anthropic_client()
         gemini_key = os.environ.get("GEMINI_API_KEY", "")
@@ -236,11 +265,18 @@ class DiagramPipeline:
         with self._items_lock:
             # map_alt は、地図の項目を別の種類で作り直す時の画面のおすすめに使う
             self._items = {p["index"]: {"index": p["index"], "status": "pending",
-                                        **{k: p.get(k, "") for k in ("section", "excerpt", "keypoint", "type",
-                                                                     "group", "variant", "variant_label", "map_alt")}}
+                                        **{k: p.get(k, "") for k in ("section", "excerpt", "keypoint", "type", "group",
+                                                                     "variant", "variant_label", "map_alt")},
+                                        **({"fallback": True} if p.get("fallback") else {})}
                            for p in prompts}
         self._dump_progress_snapshot()
         self._progress(2, f"プロンプト生成完了: {len(prompts)} 枚分", 45)
+
+        # 保存できないと分かっている絵を頼まない。設計は保存済みなので、空きができれば続きから作れる
+        short = storage_space.shortage(self.images_dir, plan["images"])
+        if short:
+            raise storage_space.StorageShortage(
+                short + "画像はまだ作っていないので、画像の料金はかかっていません。空きができたら「未生成分だけ再生成」で続きから作れます。")
 
         # Phase 3: 並列画像生成
         provider_label = "nanobanana (Gemini)" if self.provider == PROVIDER_NANOBANANA else "gpt-image (OpenAI)"
@@ -251,18 +287,27 @@ class DiagramPipeline:
             f"並列度: {self.concurrency}",
         )
 
-        results = run_parallel_generation(
-            prompts=prompts,
-            output_dir=self.images_dir,
-            provider=self.provider,
-            gemini_api_key=gemini_key,
-            openai_api_key=openai_key,
-            openai_quality=self.openai_quality,
-            openai_model=self.openai_model,
-            concurrency=self.concurrency,
-            progress_callback=self._on_item_event,
-            cancel_check=self.cancel_check,
-        )
+        def draw(items, **options):
+            return run_parallel_generation(
+                prompts=items,
+                output_dir=self.images_dir,
+                provider=self.provider,
+                gemini_api_key=gemini_key,
+                openai_api_key=openai_key,
+                openai_quality=self.openai_quality,
+                openai_model=self.openai_model,
+                concurrency=self.concurrency,
+                progress_callback=self._on_item_event,
+                cancel_check=self.cancel_check,
+                **options,
+            )
+
+        def notice(text):
+            self._log("generator", text)
+            self._progress(3, text, 97)
+
+        results = redo_brief_failures(draw(prompts), prompts, lambda again: draw(again, attempts=1),
+                                      notice, self.cancel_check)
         check_cancel(self.cancel_check)
 
         # 結果サマリ

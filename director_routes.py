@@ -11,6 +11,7 @@ from pathlib import Path
 from flask import jsonify, request, send_file, session
 
 import image_edit
+import image_errors
 import photo_frame
 from utils import load_json
 from safe_paths import job_directory
@@ -35,6 +36,9 @@ def register(app, login_required, output_dir_getter, items_getter):
             return jsonify({"error": str(exc)}), 503
         return jsonify({"error": str(exc)}), 400
 
+    def shown_edits(job_dir):
+        return [image_errors.shown(entry) for entry in image_edit.load_edits(job_dir)]
+
     @app.route("/api/edit/<job_id>", methods=["POST"], endpoint="director_edit")
     @login_required
     def director_edit(job_id):
@@ -46,7 +50,7 @@ def register(app, login_required, output_dir_getter, items_getter):
                                             target_type=target if isinstance(target, str) else "")
         except (image_edit.EditError, FileNotFoundError, TimeoutError) as exc:
             return fail(exc)
-        return jsonify({"edit": entry, "edits": image_edit.load_edits(job_dir_for(job_id))})
+        return jsonify({"edit": image_errors.shown(entry), "edits": shown_edits(job_dir_for(job_id))})
 
     @app.route("/api/edits/<job_id>", endpoint="director_edits")
     @login_required
@@ -55,7 +59,7 @@ def register(app, login_required, output_dir_getter, items_getter):
             job_dir = job_dir_for(job_id)
         except (image_edit.EditError, FileNotFoundError) as exc:
             return fail(exc)
-        return jsonify({"edits": image_edit.load_edits(job_dir),
+        return jsonify({"edits": shown_edits(job_dir),
                         "adopted": sorted(image_edit.load_adoption(job_dir))})
 
     @app.route("/api/adopt/<job_id>", methods=["POST"], endpoint="director_adopt")
