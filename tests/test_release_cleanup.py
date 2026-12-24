@@ -193,6 +193,27 @@ def test_a_trial_of_a_released_script_stays_after_a_rerun(place):
     assert len(list((trial / "images").iterdir())) == 3
 
 
+def test_the_record_of_the_old_trimming_is_not_an_edit(place):
+    """以前の自動の整理が残した記録は、人の手直しに数えない。その後に人が直していれば、そこから30日待つ。"""
+    root, entry, _ = place
+    d, listed = make(root, 60), videos(**{VIDEO: 40})
+    record = d / retention.TRIM_MARKER
+
+    def trimmed():
+        age(d, 59)
+        put(record, {"deleted": ["diagram_002_a.png"]})
+        os.utime(record, (NOW - 5 * DAY,) * 2)
+    trimmed()
+    row = look(entry, listed)[d.name]
+    assert row["state"] == "due" and row["pictures"] == 3 and row["last"] != record.name
+    os.utime(d / "adoption.json", (NOW - 6 * DAY,) * 2)
+    assert look(entry, listed)[d.name]["state"] == "waiting"
+    assert clean(entry, listed, {d.name: VIDEO})[d.name]["state"] == "waiting"
+    trimmed()
+    assert clean(entry, listed, {d.name: VIDEO})[d.name]["state"] == "cleaned"
+    assert record.is_file() and retention.TRIM_MARKER in history.read(history.marker(d))["text"]
+
+
 def test_a_partly_released_script_stays(place):
     """前編と後編をまとめた制作は、前編だけの公開では片付けない。後編に少し使った時も、後編の公開から30日待つ。"""
     root, entry, _ = place

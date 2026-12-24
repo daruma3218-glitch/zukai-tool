@@ -28,6 +28,7 @@ LEAD = rules.DAY  # 絵は公開の1日以上前に作り始める。それよ�
 WHOLE = 0.7  # 原稿のここまで話されていなければ残す（前編だけが公開された回・大きく書き直した回）
 PART = 0.3   # 原稿のここまで話されている動画は、どれも公開から30日待つ
 HINTS = ("headings", "chapter")  # 見出しや章だけで見つけた、確かでない結び付け
+AUTOMATIC = {retention.TRIM_MARKER}  # 以前の自動の整理が残した記録。人の手直しではないので、最後の手直しに数えない
 
 
 def created(d):
@@ -40,7 +41,7 @@ def allocated(st):
 
 
 def survey(d):
-    """(最後に変わった時刻, そのファイル, 全体の大きさ)。"""
+    """(最後に手直しした時刻, そのファイル, 全体の大きさ)。"""
     def failed(exc):
         raise exc
 
@@ -48,11 +49,12 @@ def survey(d):
     for parent, _, names in os.walk(d, onerror=failed):
         for name in names:
             path = Path(parent) / name
-            st = path.lstat()
+            st, key = path.lstat(), path.relative_to(d).as_posix()
             if (st.st_dev, st.st_ino) not in seen:
                 seen.add((st.st_dev, st.st_ino))
                 size += allocated(st)
-            last = max(last, (st.st_mtime, path.relative_to(d).as_posix()))
+            if key not in AUTOMATIC:
+                last = max(last, (st.st_mtime, key))
     return (*last, size)
 
 
@@ -83,7 +85,7 @@ def careful(row, videos, text, start, now):
 
 def plan(d, now):
     """(残す文字の記録, 消す絵)。1つでも確かめられなければ history.Hold。"""
-    text, pictures = history.inventory(d, now - rules.WAIT_DAYS * rules.DAY, ())
+    text, pictures = history.inventory(d, now - rules.WAIT_DAYS * rules.DAY, (), AUTOMATIC)
     history.check("manuscript.txt" in text and "job.json" in text and any(name in text for name in RECORDS), "incomplete")
     # 片付けた後に見る画面と同じ読み方で、記録が読めること
     history.check(history.header(d, True) and history.details(d, True), "history")

@@ -320,7 +320,7 @@ def stamp(path):
     return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
 
 
-def inventory(d, published, protected):
+def inventory(d, published, protected, automatic=()):
     text, targets = {}, {}
     total = 0
 
@@ -338,7 +338,7 @@ def inventory(d, published, protected):
             ext = path.suffix.lower()
             cache = rel.parts[0] == "thumbs" and ext in EXT
             check(not name.startswith(".") and ext != ".tmp", "writing")
-            check(cache or attrs[3] <= published * 1_000_000_000, "later_edit")
+            check(cache or key in automatic or attrs[3] <= published * 1_000_000_000, "later_edit")
             if ext in {".json", ".txt", ".md", ".csv", ".jsonl", ".log"}:
                 total += attrs[2]
                 check(total <= 48_000_000, "large_record")
