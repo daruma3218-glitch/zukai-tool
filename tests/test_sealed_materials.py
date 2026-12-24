@@ -72,6 +72,9 @@ def test_reserve_and_ceiling(tmp_path, monkeypatch):
     data = b"SMV1"+os.urandom(90)
     name = hashlib.sha256(data).hexdigest()
     assert v.put(name, data) == 507
+    # 公開後の片付けで空いた分は、図解の生成のために残す（控えは、もっと余裕ができるまで送り側で待つ）
+    fs.free = 4_600_000_000
+    assert v.space()["available"] == 0 and v.put(name, data) == 507 and not list(v.home.iterdir())
     fs.free = 7_000_000_000
     assert v.space()["available"] == peer.CAP
     v.used = peer.CAP - 1

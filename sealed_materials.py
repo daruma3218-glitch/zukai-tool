@@ -20,7 +20,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PUBLIC = "463b5056de29d576274ed5d39d2beef3aa320bec6c696862204e64db7e5ff282"
 PORT = 16483
-RESERVE = 2_500_000_000
+# The diagram studio comes first. Space freed by the daily cleanup of published images
+# must stay available for new diagrams, so copies wait at the sender until there is this
+# much room (2026-12-24, was 2.5 GB).
+RESERVE = 4_500_000_000
 CAP = 2_000_000_000
 MAX = 8 * 1024 * 1024 + 64
 NAME = re.compile(r"[0-9a-f]{64}")
@@ -55,7 +58,7 @@ class Storage:
 
     def space(self):
         fs = shutil.disk_usage(self.home)
-        # Leave the larger of 25% or 2.5 GB untouched, plus a 128 MB write cushion.
+        # Leave the larger of 25% or RESERVE untouched, plus a 128 MB write cushion.
         reserve = max(fs.total // 4, RESERVE) + 128_000_000
         available = max(0, min(CAP - self.used, fs.free - reserve))
         if self.read_only() or self.home.is_symlink() or self.files >= 24_000:
