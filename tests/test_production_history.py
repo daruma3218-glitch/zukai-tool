@@ -100,8 +100,11 @@ def test_history_real_readback_and_access(sample):
     originals = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()}
     assert run(d, sign()) == "retired"
     assert run(d, sign()) == "already_done"
-    assert client.get("/progress/" + JOB).location.endswith(url)
-    assert client.post(url, data={"keep": "1", "csrf": csrf}).status_code == 409
+    # A page left open leads to the history, never to raw JSON or a bare error.
+    for path in ("/progress/", "/download/"):
+        assert client.get(path + JOB).location.endswith(url)
+    late = client.post(url, data={"keep": "1", "csrf": csrf}, follow_redirects=True)
+    assert "現在は履歴のみ閲覧できます" in late.text and not history.pinned(d)
     assert client.get("/api/status/" + JOB).status_code == 410
     assert not (d / "images" / "example.png").exists()
     assert not (d / "images" / "extra.jpg").exists()

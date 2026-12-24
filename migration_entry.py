@@ -60,13 +60,16 @@ class WorkerRuntime:
         with self.lock:
             if self.pid != os.getpid():
                 from deploy_guard import install
-                if not MigrationGate(self.module.app, self.root, self.mode).read_only():
+                from release_cleanup import ReleaseCleanup
+                read_only = MigrationGate(self.module.app, self.root, self.mode).read_only
+                if not read_only():
                     self.module.recover_interrupted_jobs()
-                self.application = install(self.module, self.root)
+                guard = install(self.module, self.root)
                 if os.environ.get("RENDER_SERVICE_ID"):
                     from sealed_materials import start
-                    start(self.root, MigrationGate(self.module.app, self.root, self.mode).read_only,
-                          self.module, self.application)
+                    start(self.root, read_only, self.module, guard)
+                # 番人の外側に置く。自分の依頼を「書き込み中」と数えて、片付けを見送らないため
+                self.application = ReleaseCleanup(guard, self.module, read_only)
                 self.pid = os.getpid()
             application = self.application
         return application(environ, start_response)

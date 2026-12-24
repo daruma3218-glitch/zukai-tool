@@ -557,8 +557,20 @@ def _image_snapshot(result_dir: Path, images=None, *, read_metadata=load_json) -
     snapshot["edits"] = edits
     snapshot.update(image_edit.adoption_view(adoption))
     snapshot["needs_revision"] = sorted(image_edit.load_revision_marks(result_dir))
-    snapshot["retention"] = {"days": 30, "trimmed": trimmed, "expires_at": None, "basis": "published"}
+    snapshot["retention"] = {"days": 30, "trimmed": trimmed, "expires_at": None, "basis": "published",
+                             **_release_note(result_dir)}
     return snapshot
+
+
+def _release_note(result_dir: Path) -> dict:
+    """公開済みと分かった回の、公開日と絵を片付ける日。記録を読めなくても、制作の画面は開けるようにする。"""
+    try:
+        if production_history.pinned(result_dir):
+            return {"pinned": True}
+        found = production_history.link_info(result_dir)
+        return {} if found.get("conflict") or not found.get("due") else {"published": found["day"], "due": found["due"]}
+    except (ValueError, KeyError, TypeError, OSError):
+        return {}
 
 
 def _retention_notice():

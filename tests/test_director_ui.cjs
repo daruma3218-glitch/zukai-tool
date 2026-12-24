@@ -154,6 +154,24 @@ test('保存期限の整理後は、採用画像だけを残したと知らせ�
   assert.match(p.element('retentionNote').textContent, /採用した画像だけを残しています/);
 });
 
+test('公開済みの回は、公開日と片付ける日を目立つ帯で知らせ、「残す」にしたら日付を出さない', async () => {
+  const note = async extra => {
+    const p = page({ ...candidates, retention: { days: 30, expires_at: null, trimmed: false, ...extra } });
+    await p.run('pollItems()');
+    assert.equal(p.element('retentionKeep').classList.contains('hidden'), false);  // 残す指定への入口は、いつも一緒に出る
+    return p.element('retentionNote');
+  };
+  const due = await note({ published: '2026/12/01', due: '2026/12/31' });
+  assert.match(due.textContent, /2026\/12\/01 に公開済み.*2026\/12\/31 以降に、採用した画像も含めて自動で片付けます/);
+  assert.match(due.textContent, /「この案件の画像を残す」/);
+  assert.equal(due.classList.contains('release-soon'), true);
+  assert.equal(due.classList.contains('hidden'), false);
+  const pinned = await note({ pinned: true });
+  assert.match(pinned.textContent, /「残す」に指定されています/);
+  assert.equal(pinned.classList.contains('release-soon'), false);
+  assert.equal(pinned.classList.contains('hidden'), false);
+});
+
 test('1案のジョブは従来どおりの格子で、採用が無ければ採用ボタンを隠す', async () => {
   const p = page({ available_images: 1, items: [{ index: 1, status: 'ok', filename: 'diagram_001.png' }] });
   await p.run('pollItems()');
@@ -161,6 +179,7 @@ test('1案のジョブは従来どおりの格子で、採用が無ければ採�
   assert.equal(p.element('adoptedBtn').classList.contains('hidden'), true);
   assert.equal(p.element('adoptHint').classList.contains('hidden'), false);
   assert.equal(p.element('retentionNote').classList.contains('hidden'), true);
+  assert.equal(p.element('retentionKeep').classList.contains('hidden'), true);
 });
 
 

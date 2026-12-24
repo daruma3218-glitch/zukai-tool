@@ -36,6 +36,7 @@
     .scroll-y::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
     .selection-tools { position: sticky; top: 3.5rem; z-index: 20; }
     .selection-resumed { outline: 3px solid #a78bfa; outline-offset: 3px; }
+    #retentionNote.release-soon { margin-top: 12px; padding: 12px 16px; font-size: 14px; line-height: 1.7; color: #78350f; background: #fffbeb; border: 1px solid #fde68a; border-radius: 12px; }
     #modal { padding: 16px; }
     #modalPanel { max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; }
     .modal-heading { position: sticky; top: 0; z-index: 2; background: white; flex-wrap: wrap; gap: 12px; }
@@ -290,6 +291,7 @@
       </div>
       <p id="adoptHint" class="hidden mt-2 text-xs text-gray-500">画像の右上の ☆ を押すと「採用」になり、採用した画像だけをZIPで取り出せます（章・抜粋との対応表つき）。</p>
       <p id="retentionNote" class="hidden mt-2 text-xs text-gray-500"></p>
+      <a id="retentionKeep" href="/production-history/{{ job_id }}" class="hidden inline-block py-2 text-xs text-purple-700 underline">設定・指示の履歴を開く（画像を残す指定もここ）→</a>
     </div>
 
     <!-- メイン: グリッド（横幅いっぱい）+ 畳んだ記録 -->
@@ -515,6 +517,7 @@
       adoptedLabel: document.getElementById('adoptedLabel'),
       adoptHint: document.getElementById('adoptHint'),
       retentionNote: document.getElementById('retentionNote'),
+      retentionKeep: document.getElementById('retentionKeep'),
       cancelBtn: document.getElementById('cancelBtn'),
       restartBtn: document.getElementById('restartBtn'),
       cancelNotice: document.getElementById('cancelNotice'),
@@ -1051,14 +1054,17 @@
     }
 
     function updateRetention() {
-      if (!retentionInfo) {
-        els.retentionNote.classList.toggle('hidden', true);
-        return;
-      }
-      const earlier = retentionInfo.trimmed
-        ? '以前の整理で、採用した画像だけを残しています。' : '';
-      els.retentionNote.textContent = earlier + '動画公開から30日後以降は、採用画像を含めて整理します。残す場合は「設定・指示の履歴」で画像の保存を指定してください。';
-      els.retentionNote.classList.toggle('hidden', false);
+      els.retentionNote.classList.toggle('hidden', !retentionInfo);
+      els.retentionKeep.classList.toggle('hidden', !retentionInfo);  // 素材の枠の中では上の帯が隠れるので、入口をここにも置く
+      if (!retentionInfo) return;
+      const { trimmed, pinned, published, due } = retentionInfo;
+      const earlier = trimmed ? '以前の整理で、採用した画像だけを残しています。' : '';
+      els.retentionNote.textContent = earlier + (pinned
+        ? 'この案件の画像は「残す」に指定されています。自動では片付けません。'
+        : due
+          ? `この回は ${published} に公開済みです。${due} 以降に、採用した画像も含めて自動で片付けます（原稿・指示・採用の記録は残ります）。画像を残す時は、下の「設定・指示の履歴を開く」から「この案件の画像を残す」を押してください。`
+          : '動画公開から30日後以降は、採用画像を含めて整理します。残す場合は「設定・指示の履歴」で画像の保存を指定してください。');
+      els.retentionNote.classList.toggle('release-soon', Boolean(due));
     }
 
     // サーバーへ送る。ログイン切れは別の画面への転送で返ってくるので、たどらずに見分ける（たどると、通信切れと区別できない）

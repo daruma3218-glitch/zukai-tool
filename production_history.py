@@ -176,6 +176,8 @@ def observe(d, p, source):
             write(path, json.dumps(dict(before, conflict=True)).encode())
             raise Hold("publication_conflict")
         check(not before.get("conflict"), "publication_conflict")
+        if before["source"] == "captions":
+            return  # Matched by the spoken words, and it carries the cleanup date staff see (release_cleanup.note).
         if source in ("chapter", "headings") and before["source"] in ("document", "card", "script"):
             return
         if source == "headings" and before["source"] != source:
@@ -561,7 +563,7 @@ def install(app, login_required, output_dir, *, diagram):
 
     @login_required
     def on_retired(job):
-        if request.method in ("GET", "HEAD") and request.path.startswith(("/materials/", "/progress/")):
+        if request.method in ("GET", "HEAD") and request.path.startswith(("/materials/", "/progress/", "/download")):
             return redirect("/production-history/" + job)
         return jsonify(error="公開後の画像整理を開始した案件です。設定・指示の履歴を開いてください。"), 410
 
@@ -592,13 +594,14 @@ def install(app, login_required, output_dir, *, diagram):
             if not csrf or not secrets.compare_digest(csrf.encode(), request.form.get("csrf", "").encode()) or keep not in ("1", "0"):
                 abort(403)
             with LOCK:
-                if retired(d) or archive_dir(d).is_symlink():
+                if archive_dir(d).is_symlink():
                     abort(409)
                 pin = archive_dir(d) / (d.name + ".keep")
-                if keep == "1":
-                    write(pin, b"keep")
-                else:
-                    pin.unlink(missing_ok=True)
+                if not retired(d):  # Otherwise it is too late, and the page opened next says so.
+                    if keep == "1":
+                        write(pin, b"keep")
+                    else:
+                        pin.unlink(missing_ok=True)
             return redirect(request.path)
         token = session.setdefault("history_csrf", secrets.token_urlsafe(32))
         return page(entry=header(d, diagram), records=details(d, diagram), csrf=token)
