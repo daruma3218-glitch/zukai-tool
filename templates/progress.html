@@ -290,6 +290,7 @@
         <span id="adoptSummary"></span>
       </div>
       <p id="adoptHint" class="hidden mt-2 text-xs text-gray-500">画像の右上の ☆ を押すと「採用」になり、採用した画像だけをZIPで取り出せます（章・抜粋との対応表つき）。</p>
+      <p id="photoMarkNote" class="hidden mt-2 text-xs text-gray-500">実写風の絵には、右上に「イメージ」と入ります。入っていない絵（2026年12月25日までに作った物）だけ、編集で足してください。</p>
       <p id="retentionNote" class="hidden mt-2 text-xs text-gray-500"></p>
       <a id="retentionKeep" href="/production-history/{{ job_id }}" class="hidden inline-block py-2 text-xs text-purple-700 underline">設定・指示の履歴を開く（画像を残す指定もここ）→</a>
     </div>
@@ -516,6 +517,7 @@
       adoptedBtn: document.getElementById('adoptedBtn'),
       adoptedLabel: document.getElementById('adoptedLabel'),
       adoptHint: document.getElementById('adoptHint'),
+      photoMarkNote: document.getElementById('photoMarkNote'),
       retentionNote: document.getElementById('retentionNote'),
       retentionKeep: document.getElementById('retentionKeep'),
       cancelBtn: document.getElementById('cancelBtn'),
@@ -989,6 +991,8 @@
       els.adoptTools.classList.toggle('hidden', adoptedCount === 0);
       els.adoptSummary.textContent = adoptedCount ? adoptSummaryText() : '';
       els.adoptHint.classList.toggle('hidden', availableImages === 0 || adoptedCount > 0);
+      els.photoMarkNote.classList.toggle('hidden', !Object.values(knownItems).some(item => readyFigure(item)
+        && (originalType(item) === 'realphoto' || retypesFor(item.filename).some(e => e.target_type === 'realphoto'))));
     }
 
     const figureGroup = item => String(item.group ?? item.index);

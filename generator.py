@@ -34,6 +34,7 @@ from job_control import JobCancelled, check_cancel, wait_or_cancel
 from image_resources import IMAGE_TASK_LIMIT, SaveFailed, limited_image_task, edit_pixels, release_unused_memory
 from safe_images import open_image
 from photo_frame import frame_box
+import photo_mark
 
 
 # ===== モデル設定 =====
@@ -150,11 +151,13 @@ def _detect_background_color(img: "Image.Image") -> tuple:
     return Counter(samples).most_common(1)[0][0]
 
 
-def _save_png(image: "Image.Image", output_path: Path) -> None:
-    """書き込み中の画像が途中ZIPやプレビューに入らないよう、完成後に公開する。"""
+def _save_png(image: "Image.Image", output_path: Path, *, photo: bool = False) -> None:
+    """書き込み中の画像が途中ZIPやプレビューに入らないよう、完成後に公開する。実写風（photo）には「イメージ」の印を入れる。"""
     image.load()  # 途中で切れた絵の読み取りの失敗を、保存の失敗（SaveFailed）と取り違えない
-    temp_path = None
+    temp_path = marked = None
     try:
+        if photo:  # 印を入れられない時も、保存の失敗と同じに扱う（頼み直しても直らない）
+            image = marked = photo_mark.stamp(image)
         with tempfile.NamedTemporaryFile(dir=output_path.parent, prefix=f".{output_path.name}.",
                                          suffix=".tmp", delete=False) as temp:
             temp_path = Path(temp.name)
@@ -163,21 +166,23 @@ def _save_png(image: "Image.Image", output_path: Path) -> None:
     except OSError as exc:
         raise SaveFailed.of(exc) from exc
     finally:
+        if marked is not None:
+            marked.close()
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
 
 
 def _save_as_16_9(image_bytes: bytes, output_path: Path, full_photo: bool = False) -> None:
-    """実写風は中央の16:9を使う。ほかはラベル等が欠けないよう従来どおり余白で合わせる。"""
+    """実写風は中央の16:9を使い、「イメージ」の印を入れる。ほかはラベル等が欠けないよう従来どおり余白で合わせる。"""
     # Close native pixel buffers immediately, including on save failures.
     with BytesIO(image_bytes) as buffer, closing(open_image(buffer)) as source:
         converted = source.convert("RGB") if source.mode not in ("RGB", "RGBA") else None
         img = converted if converted is not None else source
         try:
             w, h = img.size
-            if full_photo and w * 9 != h * 16:
+            if full_photo:
                 with closing(img.crop(frame_box(w, h))) as photo:
-                    _save_png(photo, output_path)
+                    _save_png(photo, output_path, photo=True)
                 return
             current = w / h if h else 1.0
             if abs(current - TARGET_RATIO) < 0.01:
@@ -466,19 +471,23 @@ def _pad_to_ratio(img: "Image.Image", ratio: float) -> tuple:
 
 @edit_pixels
 def _prepare_edit_image(source_path):
-    """Close the native pixel buffers before waiting for the remote API."""
-    with closing(open_image(source_path)) as src:
-        canvas, box = _pad_to_ratio(src, EDIT_SIZE[0] / EDIT_SIZE[1])
+    """Close the native pixel buffers before waiting for the remote API.
+
+    「イメージ」の印は外して渡す（画像AIに描き写させない）。戻り値の最後は、印が入っていたか。
+    """
+    with closing(open_image(source_path)) as src, photo_mark.unmarked(src) as plain:
+        canvas, box = _pad_to_ratio(plain, EDIT_SIZE[0] / EDIT_SIZE[1])
+        marked = plain is not src
     with closing(canvas):
         canvas_size = canvas.size
         with closing(canvas.resize(EDIT_SIZE, Image.LANCZOS)) as sent, BytesIO() as buffer:
             sent.save(buffer, format="PNG")
             upload = buffer.getvalue()
-    return upload, canvas_size, box
+    return upload, canvas_size, box, marked
 
 
 @edit_pixels
-def _save_edit_response(response, canvas_size, box, output_path):
+def _save_edit_response(response, canvas_size, box, output_path, photo):
     """Read one response only after a pixel slot is available."""
     result = response.parse()
     datum = result.data[0] if result and result.data else None
@@ -488,17 +497,18 @@ def _save_edit_response(response, canvas_size, box, output_path):
     with BytesIO(base64.b64decode(b64)) as decoded, closing(open_image(decoded)) as source:
         with closing(source.convert("RGB")) as rgb, closing(rgb.resize(canvas_size, Image.LANCZOS)) as resized:
             with closing(resized.crop(box)) as edited:
-                _save_png(edited, output_path)
+                _save_png(edited, output_path, photo=photo)
     return True
 
 
 @limited_image_task
 def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_path: Path,
-                            model_name: str = DEFAULT_EDIT_MODEL, quality: str = "medium", on_start=None) -> tuple:
-    """元画像を OpenAI の画像編集で直し、元と同じ範囲・大きさで別ファイルに保存する。"""
+                            model_name: str = DEFAULT_EDIT_MODEL, quality: str = "medium", on_start=None,
+                            photo: bool = False) -> tuple:
+    """元画像を OpenAI の画像編集で直し、元と同じ範囲・大きさで別ファイルに保存する。photo は実写風か。"""
     if on_start:
         on_start()  # The shared image slot has been acquired by the decorator.
-    upload, canvas_size, box = _prepare_edit_image(source_path)
+    upload, canvas_size, box, marked = _prepare_edit_image(source_path)
     last_error = ""
     for attempt in range(MAX_RETRIES):
         response = None
@@ -513,7 +523,7 @@ def _sync_edit_image_openai(client, source_path: Path, instruction: str, output_
                 n=1,
                 background=OPENAI_BACKGROUND,
             ) as response:
-                if not _save_edit_response(response, canvas_size, box, output_path):
+                if not _save_edit_response(response, canvas_size, box, output_path, photo or marked):
                     last_error = "no image in response"
                     continue
             return True, ""

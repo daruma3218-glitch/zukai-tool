@@ -122,6 +122,8 @@ def test_generation_waits_without_render_timeout_then_retries_once(guard):
 
 
 def test_missing_retry_thread_is_counted_until_it_returns(tmp_path, monkeypatch):
+    import image_edit
+    monkeypatch.setattr(image_edit, "_LIVE", set())
     observations = []
     def retry():
         observations.append(guard._busy())

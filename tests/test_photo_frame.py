@@ -10,6 +10,7 @@ import pytest
 
 import generator
 import photo_frame
+import photo_mark
 from test_completion_downloads import client
 from utils import save_json
 
@@ -88,6 +89,8 @@ def test_exact_16_9_without_stretch_or_padding(tmp_path, size):
     generator._save_as_16_9(sample_png(size), out, True)
     with Image.open(out) as im:
         assert im.width * 9 == im.height * 16
+        assert photo_mark.present(im)  # 右上の「イメージ」。その外は、元の場面だけが端まで続く
+        im.paste("red", photo_mark.place(im.size))
         assert im.getcolors() == [(im.width * im.height, (255, 0, 0))]
         if size[0] * 9 == size[1] * 16:
             assert im.size == size

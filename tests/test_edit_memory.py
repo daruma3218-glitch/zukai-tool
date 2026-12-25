@@ -72,11 +72,11 @@ def test_failed_attempt_closes_body_and_collects_before_retry(tmp_path, monkeypa
         return httpx.Response(status, headers={"content-type": "application/json"}, stream=body)
 
     writes = []
-    def write(image, path):
+    def write(image, path, **options):
         writes.append(True)
         if failure == "write" and len(writes) == 1:
             raise OSError("synthetic disk full")
-        save(image, path)
+        save(image, path, **options)
 
     def pause(delay):
         assert all(s.closed for s in streams), "retry must not retain an open response"

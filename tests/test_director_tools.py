@@ -233,7 +233,7 @@ def test_remove_text_runs_with_sunburst_and_records_result(client, tmp_path, mon
     monkeypatch.setattr(image_edit.threading, "Thread", InlineThread)
     calls = []
 
-    def fake_edit(client_, source, prompt, output, model_name, quality="medium", on_start=None):
+    def fake_edit(client_, source, prompt, output, model_name, quality="medium", on_start=None, photo=False):
         if on_start:
             on_start()
         calls.append((model_name, prompt))

@@ -35,6 +35,7 @@ import resource_diagnostics
 import retention
 import retype
 import photo_frame
+import photo_mark
 import storage_space
 import type_feedback
 from safe_images import open_image
@@ -321,6 +322,19 @@ def _next_edit_name(job_dir: Path, source: str, edits: list) -> str:
     return f"{stem}__e{max(used, default=0) + 1}.png"
 
 
+def is_photo(job_dir: Path, filename: str) -> bool:
+    """実写風の候補か、その版か。別の種類から実写風に作り直した版も含む。"""
+    edits = {e.get("output"): e for e in load_edits(job_dir)}
+    while (edit := edits.pop(filename, None)):
+        if edit.get("target_type"):
+            return edit["target_type"] == "realphoto"
+        filename = edit.get("source")
+    try:
+        return retype.original_type(retype.plan_item(job_dir, filename)) == "realphoto"
+    except retype.RetypeError:
+        return False  # 設計が残っていない古い回
+
+
 # ===== 手直し =====
 def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
                  run_async: bool = True, client_factory=None, target_type: str = "",
@@ -352,6 +366,7 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
     if len(instruction) > 1000:
         raise EditError("指示は1000文字以内にしてください")
     source_path = _image_path(job_dir, source)
+    photo = is_photo(job_dir, source)  # 実写風は、直した絵にも「イメージ」の印を入れる
     if action == "retype":
         model = retype.model_label(target_type, settings)
         key = retype.required_key(target_type, settings)
@@ -444,9 +459,10 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
         try:
             with slot:
                 started()
-                with closing(open_image(source_path)) as img, closing(img.convert("RGB")) as rgb:
-                    with closing(ImageOps.mirror(rgb)) as mirrored:
-                        generator._save_png(mirrored, output_path)
+                # 印は裏返さない。外してから反転し、入れ直す
+                with (closing(open_image(source_path)) as img, photo_mark.unmarked(img) as plain,
+                      closing(plain.convert("RGB")) as rgb, closing(ImageOps.mirror(rgb)) as mirrored):
+                    generator._save_png(mirrored, output_path, photo=photo or plain is not img)
             return finish(True)
         except Exception as exc:
             return finish(False, str(exc) if isinstance(exc, SaveFailed) else f"左右反転に失敗: {exc}")
@@ -478,7 +494,7 @@ def request_edit(job_dir: Path, source: str, action: str, instruction: str = "",
                 import openai
                 client = openai.OpenAI(api_key=os.environ["OPENAI_API_KEY"], timeout=180, max_retries=0)
             ok, error = generator._sync_edit_image_openai(client, source_path, prompt, output_path,
-                                                          model_name=model, on_start=started)
+                                                          model_name=model, on_start=started, photo=photo)
         except Exception as exc:
             ok, error = False, str(exc)
         finally:
