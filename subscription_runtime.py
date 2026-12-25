@@ -844,6 +844,12 @@ def _desktop_claude_cli():
         return None
 
 
+# 2026-12-25: 添付を読ませる時に AI が読めるのは、頼みごとに作る作業フォルダーの中（渡した添付）だけ。
+# 下の2つは必ず一緒に渡す。理由と確かめ方は、ワーカーの README の「添付を読ませる時の範囲」。
+CLAUDE_READ_INSIDE = "Read(./**)"
+CLAUDE_READ_SETTINGS = json.dumps({"permissions": {"blockReadsOutsideWorkingDirectories": True}})
+
+
 def _invoke(provider, request):
     route = resolve_route(request, provider)
     env=clean_env()
@@ -880,7 +886,9 @@ def _invoke(provider, request):
                   "--model",alias,"--effort",route["effort"],"--system-prompt-file",str(system),
                   "--tools",",".join(tools)]
             if tools:
-                args += ["--allowedTools",",".join(tools)]
+                args += ["--allowedTools",",".join(CLAUDE_READ_INSIDE if name=="Read" else name for name in tools)]
+            if files:
+                args += ["--settings",CLAUDE_READ_SETTINGS]
         else:
             args=[cli,"exec","--ignore-user-config","--ephemeral","--skip-git-repo-check","--sandbox","read-only",
                   "--disable","shell_tool","--disable","apps","--disable","plugins","--disable","multi_agent",
