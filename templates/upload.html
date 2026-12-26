@@ -510,7 +510,21 @@
     });
 
     const checkOptions = document.getElementById('checkOptions');
-    checkOptions.addEventListener('click', () => {
+    checkOptions.addEventListener('click', event => {
+      // 移動直後に同じ位置へ生成ボタンや設定が来る。連打だけを止め、キーボードや別の位置は通す。
+      if (event.detail) {
+        const guard = new AbortController();
+        const stop = e => {
+          if (e.button !== 0 || (e.type === 'click' && !e.detail) ||
+              Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return guard.abort();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        };
+        for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick']) {
+          document.addEventListener(type, stop, {capture:true, signal:guard.signal});
+        }
+        setTimeout(() => guard.abort(), 450);
+      }
       const options = document.getElementById('generationOptions');
       options.focus({preventScroll:true});
       options.scrollIntoView({block:'start'});

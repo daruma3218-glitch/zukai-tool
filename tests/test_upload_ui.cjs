@@ -100,3 +100,30 @@ test('再読み込みが成功すると復元し、生成は自動で開始し�
   assert.equal(p.calls.length, 2);
   assert.ok(p.calls.every(c => !c.options?.method));
 });
+
+test('生成設定へ移った直後の同じ位置への連打で、生成や設定変更をしない', () => {
+  const source = html;
+  const move = source.match(/    const checkOptions = [\s\S]*?options\.scrollIntoView\([^\n]+\r?\n    \}\);/)[0];
+  const doc = new EventTarget();
+  let jump, release, moved = 0;
+  doc.getElementById = id => id === 'checkOptions'
+    ? {addEventListener(type, fn) { assert.equal(type, 'click'); jump = fn; }}
+    : {focus() {}, scrollIntoView() { moved++; }};
+  vm.runInNewContext(move, {document: doc, AbortController, setTimeout(fn) { release = fn; }});
+  const point = {detail:1, clientX:276, clientY:580, button:0};
+  const allowed = (type, opts = {}) => doc.dispatchEvent(Object.assign(new Event(type, {cancelable:true}), point, opts));
+  jump(point);
+  assert.equal(moved, 1);
+  for (const type of ['pointerdown','mousedown','click','dblclick']) {
+    assert.equal(allowed(type, {clientX:278, clientY:582}), false);
+  }
+  release();
+  assert.equal(allowed('click'), true);
+  for (const change of [{detail:0}, {clientX:120}, {button:2}]) {
+    jump(point);
+    assert.equal(allowed('click', change), true);
+    assert.equal(allowed('click'), true);
+  }
+  jump({detail:0});
+  assert.equal(allowed('click'), true);
+});
