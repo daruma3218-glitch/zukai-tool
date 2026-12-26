@@ -1962,6 +1962,21 @@
       document.getElementById('modalRevision').disabled = busy;
     }
 
+    // 一覧へ戻った瞬間、同じ場所の連打が背後の候補や保存ボタンに届くのを防ぐ。
+    // キーボード、別の位置の操作、時間が経ってからのクリックは通す。
+    function guardReturnClick(event) {
+      if (!event?.detail) return;
+      const types = ['pointerdown', 'mousedown', 'click', 'dblclick'];
+      const stop = e => {
+        if (e.button !== 0 || (e.type === 'click' && !e.detail) || e.timeStamp - event.timeStamp > 400 ||
+            Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      for (const type of types) document.addEventListener(type, stop, true);
+      setTimeout(() => { for (const type of types) document.removeEventListener(type, stop, true); }, 400);
+    }
+
     async function adoptAndAdvance(event) {
       const button = document.getElementById('modalAdoptNext');
       if (!modalState || savingAdoption || revisionBusy || advanceLock || button.disabled || button.hidden || event?.detail > 1) return;
@@ -1989,6 +2004,7 @@
         document.getElementById('modalTitle').focus({preventScroll:true});
       } else {
         // 章の外へは自動で進まない。全章が終わった場合だけZIPへ。ダウンロードは本人が押した時だけ。
+        guardReturnClick(event);
         closeModal();
         const reset = document.getElementById('resetSelectionBtn');
         const target = reviewGroups().done ? els.adoptedBtn :

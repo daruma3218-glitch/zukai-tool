@@ -160,6 +160,27 @@ test('章内の最後では一覧に戻り、全章完了の時だけ保存へ�
   }
 });
 
+test('一覧へ戻った直後の同じ位置への連打だけを止める', async () => {
+  const p = await decisions(() => ({status:200, data:{adopted:[item.filename,'diagram_002.png']}}));
+  await p.run('adoptAndAdvance({clientX:110, clientY:155, detail:1, timeStamp:100})');
+  assert.equal(p.run('modalState'), null);
+  function blocked(type, overrides = {}) {
+    let prevented = false, stopped = false;
+    p.page.handlers[type]({type, clientX:111, clientY:160, button:0, detail:2, timeStamp:250,
+      preventDefault() { prevented = true; }, stopImmediatePropagation() { stopped = true; }, ...overrides});
+    assert.equal(prevented, stopped);
+    return prevented;
+  }
+  assert.equal(blocked('pointerdown', {detail:0}), true);
+  assert.equal(blocked('mousedown'), true);
+  assert.equal(blocked('click'), true);
+  assert.equal(blocked('dblclick'), true);
+  assert.equal(blocked('click', {detail:0}), false);
+  assert.equal(blocked('click', {clientX:210}), false);
+  assert.equal(blocked('click', {timeStamp:550}), false);
+  assert.equal(blocked('mousedown', {button:2}), false);
+});
+
 test('採用の返答が遅れても、自分で移動した先や閉じた画面を変えない', async () => {
   for (const move of ['openModal(2)', 'closeModal()', 'openModal(1)']) {
     let release;
