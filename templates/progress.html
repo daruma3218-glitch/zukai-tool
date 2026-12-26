@@ -139,6 +139,65 @@
       #numberJump label { gap:4px; }
       #numberJump button { padding-inline:9px; }
     }
+    /* 作成が終わった案件は画像と採用を手前に。停止や失敗の知らせは常時表示。 */
+    #reviewDesk { padding-block:16px; }
+    #jobSummary { padding:16px 20px; margin-bottom:14px; }
+    #jobSummary > div:first-child, #jobControls { margin-bottom:8px; }
+    #jobControls { gap:6px 10px; }
+    #generationDetails > summary, #allImages > summary {
+      cursor:pointer; width:fit-content; color:#5a388e; font-weight:600; font-size:13px; padding:9px 0;
+    }
+    #generationDetails[open] > summary { margin-bottom:6px; }
+    #generationDetails[open] { margin-bottom:12px; }
+    .generation-complete:not(:has(#retryMissingBtn:not(.hidden))) #jobControls { display:inline-flex; margin:0 15px 0 0; }
+    .generation-complete:not(:has(#retryMissingBtn:not(.hidden))) #generationDetails:not([open]) { display:inline-block; }
+    #jobSummary #actions { align-items:center; margin-top:8px; gap:8px 14px; }
+    #reviewGuide { flex-basis:100%; font-size:13px; }
+    #reviewGuide:empty, #selectionResumeNote:empty { display:none; }
+    #allImages[open] { flex-basis:100%; }
+    #adoptStart { min-height:34px; font-size:14px; }
+    #selectionTools { margin-bottom:10px; }
+    #excerptFinder { flex:1 1 190px; }
+    #excerptSearch {
+      display:block; width:100%; min-width:0; margin-top:4px; border:1px solid #d1d5db;
+      border-radius:8px; padding:8px 10px; height:40px; font-size:14px; color:#19182a;
+    }
+    #excerptSearch:focus-visible, #generationDetails > summary:focus-visible, #allImages > summary:focus-visible {
+      outline:3px solid #7c57cb; outline-offset:2px;
+    }
+    #sourceCheck {
+      display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:4px 10px;
+      padding:10px 16px; background:#fcfbff; border-top:1px solid #e5e1ef;
+    }
+    #sourceCheck:has(#modalExcerpt:empty):has(#modalNotes:empty),
+    #sourceCheck:has(#modalExcerpt:empty) .source-label, #modalNotes:empty { display:none; }
+    #sourceCheck .source-label { color:#5a3696; font-size:13px; font-weight:700; }
+    #modalExcerpt { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; font-size:15px; }
+    #modalExcerpt mark { color:#4d3300; background:#ffedaa; border-radius:3px; font-weight:700; }
+    #modalNotes { grid-column:1 / -1; }
+    @media(max-width:640px) {
+      #reviewDesk { padding:10px; }
+      #jobSummary { padding:12px; margin-bottom:10px; }
+      #jobSummary #jobTitle { font-size:17px; overflow-wrap:anywhere; }
+      #jobSummary #actions { gap:7px; justify-content:flex-start; }
+      #jobSummary #reviewNextBtn, #jobSummary #adoptedBtn {
+        flex:1 1 145px; min-width:0; min-height:48px!important; width:auto; padding:8px 6px;
+        border-radius:10px; line-height:1.4; font-size:13px; text-align:center; gap:5px;
+      }
+      #jobSummary #adoptedLabel { text-wrap:balance; }
+      #jobSummary #reviewNextBtn::before, #jobSummary #adoptedBtn::before { display:none; }
+      #jobSummary #adoptTools { margin-top:4px; gap:5px; }
+      #jobSummary #restartBtn { font-size:12px; padding-inline:9px; }
+      #selectionTools .selection-actions { gap:6px 8px; }
+      #selectionTools .selection-actions > label { flex:1 1 42%; }
+      #selectionTools select, #excerptSearch, #numberJump input, #adoptStart { font-size:16px; }
+      #selectionTools #excerptFinder { max-width:none; flex-basis:100%; }
+      #selectionTools #numberJump { width:100%; }
+      #selectionTools #numberJump input { flex:1; }
+      #sourceCheck { padding:9px 12px; gap:4px 7px; }
+      #modalExcerpt { font-size:14px; }
+      #modalDecisions { padding:9px 12px; }
+    }
   </style>
 {% include '_studio_icons.html' %}
 {% if material_mode %}{% include '_material_frame.html' %}{% endif %}
@@ -161,10 +220,10 @@
     </div>
   </nav>
 
-  <div class="max-w-7xl mx-auto px-6 py-6">
+  <div id="reviewDesk" class="max-w-7xl mx-auto px-6 py-6">
 
     <!-- ヘッダー & 進捗バー -->
-    <div class="bg-white rounded-2xl border border-gray-200 p-6 mb-6 shadow-sm">
+    <div id="jobSummary" class="bg-white rounded-2xl border border-gray-200 p-6 mb-6 shadow-sm">
       <div class="flex items-start justify-between gap-4 mb-4">
         <div class="flex-1 min-w-0">
           <h1 id="jobTitle" class="text-xl font-bold text-gray-900 truncate">生成中...</h1>
@@ -179,7 +238,7 @@
       </div>
 
       <!-- 4つの段階 -->
-      <div class="mb-4 flex flex-wrap items-center gap-3">
+      <div id="jobControls" class="mb-4 flex flex-wrap items-center gap-3">
         <button id="cancelBtn" type="button" onclick="showCancelConfirmation()" class="hidden px-4 py-2 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">ジョブ全体を中止</button>
         <button id="retryMissingBtn" type="button" onclick="showRetryConfirmation()" class="hidden px-4 py-2 rounded-xl bg-purple-700 text-white hover:bg-purple-800 disabled:opacity-50 text-sm font-medium">未生成分だけ再生成</button>
         <a id="restartBtn" href="{{ '/materials/diagram' if material_mode else '/' }}?retry={{ job_id }}" class="hidden px-4 py-2 rounded-xl border border-purple-300 text-purple-700 hover:bg-purple-50 text-sm font-medium">設定を直して作り直す</a>
@@ -211,6 +270,8 @@
           <button type="button" onclick="cancelJob()" class="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800">ジョブを中止する</button>
         </div>
       </div>
+      <details id="generationDetails" open>
+        <summary>生成の内訳</summary>
       <ol id="stepper" class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4 text-xs">
         <li id="step1" class="rounded-lg border border-gray-200 px-3 py-2 text-gray-400">① 原稿の分析</li>
         <li id="step2" class="rounded-lg border border-gray-200 px-3 py-2 text-gray-400">② 図にする箇所の抽出</li>
@@ -256,6 +317,8 @@
         </div>
       </div>
 
+      </details>
+
       <!-- 1枚でも保存できたら利用できるアクション -->
       <div id="actions" class="hidden mt-5 flex flex-wrap gap-3">
         {% if legacy_photos %}
@@ -269,9 +332,9 @@
           <p>旧形式の左右の帯がある写真だけ、上下を約8%ずつ切って16:9にします。単体保存・採用分ZIP・全候補ZIPに反映します。原本・手直し版・採用状態は変わりません。再生成は不要です。</p>
         </div>
         {% endif %}
-        <div class="studio-action-guide w-full p-4 rounded-xl border border-purple-200 bg-purple-50"><p class="studio-action-kicker">次はこのボタン</p><p id="reviewGuide" class="text-sm text-gray-800" role="status"></p></div>
+        <p id="reviewGuide" class="text-sm text-gray-700" role="status"></p>
         <button id="reviewNextBtn" type="button" class="px-5 py-3 rounded-xl bg-purple-700 text-white font-bold" style="min-height:58px" onclick="reviewNextUnadopted()">画像を確認して採用 →</button>
-        <details class="order-last w-full"><summary class="text-sm text-gray-600 cursor-pointer py-3">全候補をまとめて保存したい場合</summary><a id="downloadBtn" href="" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
+        <details id="allImages" class="order-last"><summary>全候補のZIP</summary><a id="downloadBtn" href="" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/></svg>
           <span id="downloadLabel">ZIP でダウンロード</span>
         </a>
@@ -279,17 +342,15 @@
         <a id="adoptedBtn" href="" class="hidden inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-purple-300 text-purple-800 font-bold rounded-xl hover:bg-purple-50 transition min-h-[52px]">
           ★ <span id="adoptedLabel">採用分だけZIP</span>
         </a>
-        <a href="{{ '/materials/diagram' if material_mode else '/' }}" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
-          + 新しいジョブを作成
-        </a>
+        {% if material_mode %}<a class="text-sm text-purple-700" href="/materials/diagram">＋ 新しく作る</a>{% endif %}
       </div>
       <div id="adoptTools" class="hidden mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600">
-        <label class="inline-flex items-center gap-1.5">採用分ZIPの番号の開始
+        <label class="inline-flex items-center gap-1.5">ZIPの開始番号
           <input id="adoptStart" type="number" min="1" max="99999" value="1" class="w-20 px-2 py-1 border border-gray-300 rounded-md text-xs">
         </label>
         <span id="adoptSummary"></span>
       </div>
-      <p id="adoptHint" class="hidden mt-2 text-xs text-gray-500">画像の右上の ☆ を押すと「採用」になり、採用した画像だけをZIPで取り出せます（章・抜粋との対応表つき）。</p>
+      <p id="adoptHint" class="hidden mt-2 text-xs text-gray-500">画像の「☆」で採用。</p>
       <p id="photoMarkNote" class="hidden mt-2 text-xs text-gray-500">実写風の絵には、右上に「イメージ」と入ります。入っていない絵（2026年12月25日までに作った物）だけ、編集で足してください。</p>
       <p id="retentionNote" class="hidden mt-2 text-xs text-gray-500"></p>
       <a id="retentionKeep" href="/production-history/{{ job_id }}" class="hidden inline-block py-2 text-xs text-purple-700 underline">設定・指示の履歴を開く（画像を残す指定もここ）→</a>
@@ -324,6 +385,10 @@
                   <option value="revision">要修正だけ</option>
                 </select>
               </label>
+              <label class="text-xs text-gray-600" id="excerptFinder">原稿で探す
+                <input type="search" id="excerptSearch" maxlength="100" placeholder="例　商品 5倍" autocomplete="off"
+                  oninput="if (!event.isComposing) searchExcerpts()" oncompositionend="searchExcerpts()" onkeydown="openExcerptMatch(event)">
+              </label>
               <form id="numberJump" role="search" aria-label="図解番号で探す" onsubmit="event.preventDefault(); openFigureNumber()">
                 <label for="figure-number"><img src="/static/brand/find-number-v1.webp" width="26" height="26" alt="">図解番号</label>
                 <input id="figure-number" type="text" placeholder="例 3b" maxlength="24" autocomplete="off" oninput="this.setCustomValidity('')" required>
@@ -334,8 +399,8 @@
               <button id="resumeSelectionBtn" type="button" onclick="resumeSelection()" class="hidden rounded-lg border border-purple-200 px-3 py-2 text-sm text-purple-700 hover:bg-purple-50">前回の位置へ</button>
             </div>
             <p id="selectionCount" class="mt-2 text-xs font-medium text-gray-700" aria-live="polite"></p>
-            <details class="selection-help text-xs text-gray-600"><summary>番号と選定状況の見方</summary><p>番号だけで採用中の案か先頭の案を、003b のように入力すると指定した案を開きます。絞り込み外ではその番号の候補だけを確認できます。未選定は全案が未採用の箇所、要修正は印を付けた画像のある箇所です。</p></details>
-            <p id="selectionResumeNote" class="mt-1 text-xs text-gray-500" role="status">表示位置と絞り込みは、このブラウザに保存します。</p>
+            <details class="selection-help text-xs text-gray-600"><summary>検索・番号の使い方</summary><p>原稿の言葉は空白で区切ると両方を含む箇所を探せます。Enterで該当する図を開きます。検索語は保存しません。番号だけで採用中の案か先頭の案を、003b のように入力すると指定した案を開きます。絞り込み外ではその番号の候補だけを確認できます。未選定は全案が未採用の箇所、要修正は印を付けた画像のある箇所です。</p></details>
+            <p id="selectionResumeNote" class="mt-1 text-xs text-gray-500" role="status"></p>
             <p id="selectionError" class="hidden mt-2 text-xs text-red-700" role="alert"></p>
           </div>
           <div id="imgGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 gap-3">
@@ -373,7 +438,7 @@
           <p id="modalSection" class="text-xs text-gray-500 mt-0.5"></p>
         </div>
         <div class="flex items-center gap-4">
-          <a id="modalDownload" href="" download class="text-sm text-purple-600 hover:underline">この画像をダウンロード</a>
+          <a id="modalDownload" href="" download class="text-sm text-purple-600 hover:underline">この画像を保存</a>
           <button id="modalClose" type="button" onclick="closeModal()" aria-label="拡大表示を閉じる" class="text-gray-400 hover:text-gray-700 text-2xl leading-none">&times;</button>
         </div>
       </div>
@@ -388,7 +453,12 @@
       <div class="bg-gray-100 flex items-center justify-center p-4">
         <img id="modalImg" src="" class="max-w-full max-h-[56vh] object-contain rounded-lg shadow">
       </div>
-      <div class="px-5 py-3 border-t border-gray-200">
+      <section id="sourceCheck" aria-label="対応する原稿">
+        <span class="source-label">原稿</span>
+        <p id="modalExcerpt" class="text-sm text-gray-800"></p>
+        <p id="modalNotes" class="text-xs text-amber-700 mt-1"></p>
+      </section>
+      <div id="modalDecisions" class="px-5 py-3 border-t border-gray-200">
         <div class="flex flex-wrap items-center gap-2">
           <button id="modalAdopt" onclick="toggleShownAdopted()" class="px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-400 text-amber-700 hover:bg-amber-50">☆ この版を採用</button>
           <button id="modalChosenVersion" type="button" onclick="showAdoptedVersion()" class="hidden px-3 py-1.5 rounded-lg text-sm border border-purple-300 text-purple-900">採用版を見る</button>
@@ -410,11 +480,7 @@
         <p id="modalRevisionError" class="hidden mt-1 text-xs text-red-700" role="alert"></p>
         <div id="versionStrip" class="mt-2 flex gap-2 overflow-x-auto"></div>
       </div>
-      <div class="px-5 py-3 border-t border-gray-200 bg-gray-50">
-        <p class="text-xs text-gray-500 mb-1">対応する原稿の抜粋:</p>
-        <p id="modalExcerpt" class="text-sm text-gray-800"></p>
-        <p id="modalNotes" class="text-xs text-amber-700 mt-1"></p>
-      </div>
+
     </div>
   </div>
 
@@ -667,9 +733,35 @@
       return [...groups.values()];
     }
     function chapterOf(item) { return String(item.section || '').trim(); }
+    // 検索語はこの画面内だけに置く。案件やブラウザの履歴へ原稿の一部を書き出さない。
+    const searchable = text => String(text || '').normalize('NFKC').toLowerCase();
+    let excerptTerms = [];
+    function searchExcerpts() {
+      const query = searchable(document.getElementById('excerptSearch').value).trim();
+      excerptTerms = query ? query.split(/\s+/) : [];
+      selectionView.anchor = null;
+      selectionView.offset = 0;
+      rebuildGrid(Object.values(knownItems));
+    }
+    function openExcerptMatch(event) {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      searchExcerpts();
+      if (excerptTerms.length) reviewNextUnadopted();
+    }
+    function clearExcerptSearch() {
+      excerptTerms = [];
+      document.getElementById('excerptSearch').value = '';
+    }
+    function matchesExcerpt(item) {
+      if (!excerptTerms.length) return true;
+      const text = searchable(item.excerpt).replace(/\s+/g, '');
+      return excerptTerms.every(term => text.includes(term));
+    }
     function selectedGroups(items) {
       return selectionGroups(items).filter(list => {
         if (selectionView.chapter && !list.some(i => (chapterOf(i) || '__none__') === selectionView.chapter)) return false;
+        if (excerptTerms.length && !list.some(matchesExcerpt)) return false;
         if (selectionView.status === 'unselected') return !list.some(isAdopted);
         if (selectionView.status === 'revision') return list.some(i => revisionSet.has(i.filename));
         return true;
@@ -718,7 +810,7 @@
       node.classList.add('selection-resumed');
       setTimeout(() => node.classList.remove('selection-resumed'), 2200);
       document.getElementById('selectionResumeNote').textContent = exact
-        ? '前回の位置から再開しました。表示位置と絞り込みは、このブラウザに保存します。'
+        ? '前回の位置から再開しました。'
         : '前回の箇所が表示対象にないため、近くの箇所を表示しました。';
     }
     function changeSelectionFilter() {
@@ -731,6 +823,7 @@
       scrollToSelectionStart();
     }
     function resetSelectionFilters() {
+      clearExcerptSearch();
       selectionView.chapter = '';
       selectionView.status = 'all';
       selectionView.anchor = null;
@@ -744,6 +837,7 @@
       if (first && window.scrollBy) window.scrollBy({ top: first.getBoundingClientRect().top - selectionTopGap(), behavior: 'instant' });
     }
     function resumeSelection() {
+      clearExcerptSearch();
       selectionView = { ...previousSelectionView };
       rebuildGrid(Object.values(knownItems));
       restoreSelectionPosition(previousSelectionView);
@@ -913,7 +1007,7 @@
       chapterFilter.value = selectionView.chapter;
       document.getElementById('selectionFilter').value = selectionView.status;
       document.getElementById('selectionTools').classList.toggle('hidden', !allItems.length);
-      document.getElementById('resetSelectionBtn').classList.toggle('hidden', !selectionView.chapter && selectionView.status === 'all');
+      document.getElementById('resetSelectionBtn').classList.toggle('hidden', !excerptTerms.length && !selectionView.chapter && selectionView.status === 'all');
       document.getElementById('resumeSelectionBtn').classList.toggle('hidden', !previousSelectionView.anchor);
       const unselected = groups.filter(list => !list.some(isAdopted)).length;
       const flagged = allItems.filter(i => revisionSet.has(i.filename)).length;
@@ -942,7 +1036,7 @@
         lastStructure = '';
         grid.className = '';
         grid.innerHTML = `<div class="text-center text-sm text-gray-500 py-12">${Object.keys(knownItems).length
-          ? '条件に合う箇所はありません。章や選定状況を変えるか、絞り込みを解除してください。'
+          ? '条件に合う箇所はありません。検索語や絞り込みを確認してください。'
           : '抽出が完了するとここに図解が並びます。'}</div>`;
         return;
       }
@@ -1002,10 +1096,12 @@
       const items = Object.values(knownItems);
       const chosen = new Set(items.filter(isAdopted).map(figureGroup));
       const visible = selectedGroups(items).flat().filter(readyFigure);
-      const next = visible.find(i => !chosen.has(figureGroup(i)));
+      // 抜粋が異なる別案もグリッドには残し、最初に開くのはヒットした案を優先。
+      const matches = visible.filter(matchesExcerpt);
+      const next = matches.find(i => !chosen.has(figureGroup(i))) || visible.find(i => !chosen.has(figureGroup(i)));
       const flagged = visible.find(i => revisionSet.has(i.filename));
       const target = selectionView.status === 'revision' ? flagged :
-        next || flagged || visible.find(isAdopted) || visible[0];
+        next || flagged || matches.find(isAdopted) || matches[0] || visible.find(isAdopted) || visible[0];
       const done = items.length > 0 && jobStatus === 'completed' &&
         items.every(i => chosen.has(figureGroup(i)) && !revisionSet.has(i.filename));
       return {target, next, flagged, done};
@@ -1015,7 +1111,7 @@
       const button = document.getElementById('reviewNextBtn');
       button.disabled = !target;
       const local = document.getElementById('selectionStart');
-      local.classList.toggle('hidden', selectionView.status === 'all' && !selectionView.chapter);
+      local.classList.toggle('hidden', !excerptTerms.length && selectionView.status === 'all' && !selectionView.chapter);
       local.disabled = !target;
       button.textContent = !target ? '確認できる画像はありません' :
         target === flagged && selectionView.status === 'revision' ? '要修正の画像を確認 →' :
@@ -1023,9 +1119,11 @@
       button.classList.toggle('opacity-60', done);
       els.adoptedBtn.style.background = done ? '#6b21a8' : '';
       els.adoptedBtn.style.color = done ? '#fff' : '';
-      const filtered = selectionView.status !== 'all' || selectionView.chapter;
-      document.getElementById('reviewGuide').textContent = !target && filtered ? 'この条件で開ける画像がありません。図解グリッドで章や選定状況を変更できます。' :
-        filtered ? '表示中の範囲から確認します。採用画像の保存には、他の章の採用分も含みます。' : next ? '画像を拡大して「この版を採用」。決めた画像だけを、ZIPで保存できます。' : flagged ? '要修正の印が残っています。内容を確認し、問題がなければ一覧で印を解除してください。' : done ? 'すべての箇所で採用を選びました。「採用画像を保存」で編集担当へ渡せます。' : '完成した画像から採用できます。未完成・失敗した箇所は一覧で確認してください。';
+      const filtered = excerptTerms.length || selectionView.status !== 'all' || selectionView.chapter;
+      document.getElementById('reviewGuide').textContent = !target && filtered ? 'この条件で開ける画像はありません。' :
+        filtered ? '採用ZIPには全章の採用分が入ります。' :
+        next ? '' : flagged ? '要修正が残っています。' :
+        done ? '選定完了。「採用画像を保存」で書き出せます。' : '未完成の箇所があります。';
     }
     function reviewNextUnadopted() {
       const {target} = reviewGroups();
@@ -1401,6 +1499,15 @@
       if (text) { box.textContent = text; box.classList.toggle('hidden', false); }
     }
 
+    let generationWasComplete = null;
+    function showGenerationDetails(state) {
+      const complete = state.status === 'completed' && !Number(state.failed || 0);
+      // 完了に切り替わるときだけ自動で畳み、ユーザーが開いた内訳は次の通信で閉じない。
+      if (complete === generationWasComplete) return;
+      generationWasComplete = complete;
+      document.getElementById('generationDetails').open = !complete;
+      document.getElementById('jobSummary').classList.toggle('generation-complete', complete);
+    }
     async function pollStatus() {
       try {
         const res = await fetch(`/api/status/${JOB_ID}`, { redirect: 'manual' });
@@ -1415,6 +1522,7 @@
         if ((jobStatus === 'cancelling' || terminalStatuses.has(jobStatus)) && ['running', 'queued'].includes(state.status)) return;
         if (terminalStatuses.has(jobStatus) && !terminalStatuses.has(state.status)) return;
         jobStatus = state.status;
+        showGenerationDetails(state);
         updateJobControls();
         updateDownload();
         updateWaitNotice(state.wait);
@@ -1548,6 +1656,25 @@
       openModal(target.index);
       if (!variant) showAdoptedVersion();
     }
+    // 原文のまま、数値と直後の単位だけに目印を付ける。原稿はHTMLとして解釈しない。
+    function displayExcerpt(excerpt) {
+      const source = document.getElementById('modalExcerpt');
+      if (!excerpt || !source.replaceChildren) { source.textContent = excerpt; return; }
+      const number = /[+＋−\-△▲]?[0-9０-９]+(?:[.．,，][0-9０-９]+)*(?:[万億兆千百])?(?:ポイント|パーセント|ドル|ユーロ|万人|店舗|時間|か月|カ月|年度|年間|[%％倍円人社件年月日個台枚回店本歳割分秒])?/gu;
+      const nodes = [];
+      let start = 0;
+      for (const found of excerpt.matchAll(number)) {
+        if (found.index > start) nodes.push(excerpt.slice(start, found.index));
+        const mark = document.createElement('mark');
+        mark.textContent = found[0];
+        nodes.push(mark);
+        start = found.index + found[0].length;
+      }
+      if (start) {
+        nodes.push(excerpt.slice(start));
+        source.replaceChildren(...nodes);
+      } else source.textContent = excerpt;
+    }
     function openModal(idx) {
       const item = knownItems[idx];
       const card = document.getElementById(`card-${idx}`);
@@ -1571,7 +1698,7 @@
       const prefix = item ? `No.${figureGroup(item).padStart(3, '0')}${item.variant || ''} ${item.variant_label || ''}　` : '';
       document.getElementById('modalTitle').textContent = prefix + title;
       document.getElementById('modalSection').textContent = (item && item.section) || '';
-      document.getElementById('modalExcerpt').textContent = (item && item.excerpt) || '';
+      displayExcerpt((item && item.excerpt) || '');
       const notes = (item && item.notes) || [];
       document.getElementById('modalNotes').textContent = notes.length ? (item.render === 'map' ? '地図のメモ: ' : '注意: ') + notes.join(' / ') : '';
       document.getElementById('instructText').value = modalDrafts.get(filename) || '';

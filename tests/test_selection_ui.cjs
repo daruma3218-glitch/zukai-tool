@@ -160,3 +160,53 @@ test('保存済み設定の不正な値を無視し、章名はエスケープ�
   assert.doesNotMatch(p.element('chapterFilter').innerHTML, /<script>/);
   assert.match(p.element('chapterFilter').innerHTML, /&lt;script&gt;/);
 });
+
+test('抜粋の検索は全角・半角と余分な空白を吸収し、同じ箇所の別案と全体のZIPを保持', async () => {
+  const p = page();
+  const custom = items.map(i => i.index === 4 ? {...i, excerpt:'紫のタイルは ３ 個。幅は１２.５cmです。'} : i);
+  p.payload({items:custom, available_images:5, adopted:[items[0].filename], needs_revision:[]});
+  await p.run('pollItems()');
+  const zip = p.element('adoptedBtn').href;
+  p.element('excerptSearch').value = 'タイル　3個';
+  p.run('searchExcerpts()');
+  assert.match(p.element('selectionCount').textContent, /表示 1 \/ 3箇所（2枚）/);
+  assert.equal(p.run('reviewGroups().target.index'), 4);
+  assert.equal(p.element('adoptedBtn').href, zip);
+  assert.equal(p.element('reviewNextBtn').disabled, false);
+  assert.equal(p.element('resetSelectionBtn').classList.contains('hidden'), false);
+  p.element('chapterFilter').value = '第1章';
+  p.element('selectionFilter').value = 'all';
+  p.run('changeSelectionFilter()');
+  assert.equal(p.element('reviewNextBtn').disabled, true);
+  assert.match(p.element('selectionCount').textContent, /表示 0 \/ 3箇所/);
+  assert.doesNotMatch(p.storage.get(key), /タイル|3個/);
+  p.run('resetSelectionFilters()');
+  assert.equal(p.element('excerptSearch').value, '');
+  assert.match(p.element('selectionCount').textContent, /表示 3 \/ 3箇所/);
+  assert.equal(p.requests.length, 0);
+});
+
+test('進行中と失敗ありは内訳を残し、正常完了時だけ畳む。後の通信で開いた内訳を閉じない', () => {
+  const p = page();
+  const panel = p.element('generationDetails');
+  p.run("showGenerationDetails({status:'running'})");
+  assert.equal(panel.open, true);
+  p.run("showGenerationDetails({status:'completed',failed:1})");
+  assert.equal(panel.open, true);
+  p.run("showGenerationDetails({status:'completed',failed:0})");
+  assert.equal(panel.open, false);
+  panel.open = true;
+  p.run("showGenerationDetails({status:'completed',failed:0})");
+  assert.equal(panel.open, true);
+});
+
+test('原文を保ったまま数字と単位を強調し、テキストをタグとして解釈しない', () => {
+  const p = page(), excerpt = '前年は△3.5％。<b>１,２３０円</b> と ５倍。';
+  let parts;
+  p.element('modalExcerpt').replaceChildren = (...nodes) => {parts = nodes;};
+  p.run('document.createElement = tag => ({tag})');
+  p.run('displayExcerpt(' + JSON.stringify(excerpt) + ')');
+  assert.equal(parts.map(x => typeof x === 'string' ? x : x.textContent).join(''), excerpt);
+  assert.deepEqual(parts.filter(x => typeof x !== 'string').map(n => [n.tag, n.textContent]),
+    [['mark','△3.5％'], ['mark','１,２３０円'], ['mark','５倍']]);
+});
