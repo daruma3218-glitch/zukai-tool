@@ -1,7 +1,8 @@
 import base64
 import hashlib
-from http.client import HTTPConnection
+from http.client import HTTPResponse
 import os
+from socket import create_connection
 import threading
 import time
 from types import SimpleNamespace
@@ -22,15 +23,19 @@ def test_signed_internal(tmp_path, monkeypatch):
     thread.start()
     monkeypatch.setattr(peer.shutil, "disk_usage", lambda _: SimpleNamespace(total=10**10, free=6*10**9))
     def request(verb, name, data=b"", delta=0, signed=True):
-        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
         t = int(time.time())+delta
         proof = key.sign(f"v1 {verb} {name} {t} {len(data)}".encode())
-        hdr = {"X-Time": str(t), "X-Proof": base64.b64encode(proof).decode()} if signed else {}
-        conn.request(verb, "/sealed/v1/"+name, body=data, headers=hdr)
-        res = conn.getresponse()
-        result = res.status, res.read()
-        conn.close()
-        return result
+        # 不正な要求は本文を読む前に拒否される。小さい試験データをヘッダーとまとめて
+        # 送って、応答後の追加送信によるWindowsの接続中断を避ける。
+        headers = [f"{verb} /sealed/v1/{name} HTTP/1.1", f"Host: 127.0.0.1:{server.server_port}",
+                   f"Content-Length: {len(data)}", "Connection: close"]
+        if signed:
+            headers.extend([f"X-Time: {t}", "X-Proof: " + base64.b64encode(proof).decode()])
+        with create_connection(server.server_address, timeout=2) as sock:
+            sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + data)
+            with HTTPResponse(sock, method=verb) as res:
+                res.begin()
+                return res.status, res.read()
     try:
         payload = b"SMV1"+os.urandom(75)
         name = hashlib.sha256(payload).hexdigest()
