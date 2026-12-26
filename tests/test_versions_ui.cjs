@@ -80,6 +80,98 @@ test('直した画像は、一覧に最新の版を出し、☆はその版を�
   assert.doesNotMatch(card(p, 1), /新しい版あり|版を採用/);
 });
 
+
+// 拡大画面の操作。画像読み込みの完了と採用APIの返答をそれぞれ制御する。
+async function decisions(reply, changes = {}) {
+  const items = [
+    {...item, group:1, section:'前半'},
+    {...item, group:1, section:'前半', index:2, filename:'diagram_001_b.png'},
+    {...item, group:2, section:'後半', index:3, filename:'diagram_002.png'},
+  ];
+  const p = page({items, adopted:[], edits:[], ...changes}, {reply});
+  await p.run('pollItems()');
+  Object.assign(p.element('modalImg'), {complete:true, naturalWidth:640});
+  p.run("jobStatus='completed'; openModal(1)");
+  return p;
+}
+
+test('採用して次へは表示中の版を1回だけ保存し、同じ箇所の別案は飛ばす', async () => {
+  const p = await decisions((url, body) => ({status:200, data:{adopted:[body.filename]}}), {edits:[version(1)]});
+  p.element('instructText').value = '途中の指示';
+  const save = p.run('adoptAndAdvance()');
+  assert.equal(p.element('modalAdoptNext').disabled, true);
+  await p.run('adoptAndAdvance()');
+  await save;
+  assert.equal(p.posts.length, 1);
+  assert.deepEqual(p.posts[0].body, {filename:'diagram_001__e1.png', adopted:true, group:1});
+  assert.equal(p.run('modalState.idx'), 3);
+  assert.equal(p.run('modalDrafts.get("diagram_001.png")'), '途中の指示');
+  assert.equal(p.element('modalAdoptNext').disabled, true); // 連打を次の画像に伝えない
+});
+
+test('保存失敗・採用確認なしでは同じ画像に残り、再試行できる', async () => {
+  const answers = [{status:503, data:{error:'保存できません'}}, {status:200, data:{adopted:[]}},
+    {status:200, data:{adopted:[item.filename]}}];
+  const p = await decisions(() => answers.shift());
+  for (const message of [/保存できません/, /保存を確認できません/]) {
+    await p.run('adoptAndAdvance()');
+    assert.match(p.element('modalRevisionError').textContent, message);
+    assert.equal(p.run('modalState.idx'), 1);
+    assert.equal(p.element('modalAdoptNext').disabled, false);
+  }
+  await p.run('adoptAndAdvance()');
+  assert.equal(p.run('modalState.idx'), 3);
+});
+
+test('読み込み失敗からの再読み込み・要修正・別案採用済みでは自動採用しない', async () => {
+  const p = await decisions();
+  p.element('modalImg').naturalWidth = 0;
+  p.element('modalImg').onerror();
+  assert.equal(p.element('modalRetryImage').hidden, false);
+  assert.equal(p.element('modalAdoptNext').disabled, true);
+  await p.run('adoptAndAdvance()');
+  p.run('loadModalImage()');
+  p.element('modalImg').naturalWidth = 640;
+  p.element('modalImg').onload();
+  assert.equal(p.element('modalRetryImage').hidden, true);
+  assert.equal(p.element('modalAdoptNext').disabled, false);
+  for (const set of ["revisionSet.add('diagram_001.png')", "revisionSet.clear(); adoptedSet.add('diagram_001_b.png')",
+                     "adoptedSet.clear(); modalState.pending='image_in_progress'"]) {
+    p.run(set + '; renderModal()');
+    assert.equal(p.element('modalAdoptNext').hidden, true);
+    await p.run('adoptAndAdvance()');
+  }
+  assert.equal(p.posts.length, 0);
+});
+
+test('章内の最後では一覧に戻り、全章完了の時だけ保存へ移動。ZIPを勝手に取得しない', async () => {
+  for (const complete of [false, true]) {
+    const adopted = complete ? ['diagram_002.png'] : [];
+    const p = await decisions(() => ({status:200, data:{adopted:[...adopted, item.filename]}}), {adopted});
+    const focus = [];
+    for (const id of ['adoptedBtn', 'resetSelectionBtn']) p.element(id).focus = () => focus.push(id);
+    p.run("closeModal(); selectionView.chapter='前半'; rebuildGrid(Object.values(knownItems)); openModal(1)");
+    assert.equal(p.element('modalAdoptNext').textContent, '採用して一覧へ');
+    await p.run('adoptAndAdvance()');
+    assert.equal(p.run('modalState'), null);
+    assert.equal(p.run('selectionView.chapter'), '前半');
+    assert.deepEqual(focus, [complete ? 'adoptedBtn' : 'resetSelectionBtn']);
+    assert.equal(p.posts.length, 1);
+  }
+});
+
+test('採用の返答が遅れても、自分で移動した先や閉じた画面を変えない', async () => {
+  for (const move of ['openModal(2)', 'closeModal()', 'openModal(1)']) {
+    let release;
+    const p = await decisions(() => new Promise(resolve => { release = resolve; }));
+    const saved = p.run('adoptAndAdvance()');
+    const view = p.run(move + '; modalState');
+    release({status:200, data:{adopted:[item.filename]}});
+    await saved;
+    assert.equal(p.run('modalState'), view);
+  }
+});
+
 const at = minute => `2026-12-24T10:${String(minute).padStart(2, '0')}:00`;
 
 test('採用した版があればその版を出し、採用の後に出来た版があると知らせる', async () => {

@@ -19,7 +19,7 @@ function page(search = '') {
         classList: {add: k => classes.add(k), remove: k => classes.delete(k),
           toggle: (k,on) => on ? classes.add(k) : classes.delete(k), contains: k => classes.has(k)},
         addEventListener: (event, fn) => {el.handlers[event] = fn;},
-        focus: () => {focused = id;}, click: () => el.handlers.click?.({preventDefault(){}})};
+        focus: () => {focused = id;}, scrollIntoView() {}, click: () => el.handlers.click?.({preventDefault(){}})};
       Object.defineProperty(el, 'value', {get: () => value, set: v => {value = v; if (id === 'fileInput' && !v) el.files = [];}});
       nodes.set(id, el);
     }
@@ -52,6 +52,25 @@ test('100文字で生成可能になり、ファイルを外すと本文へ戻�
   assert.equal(p.focused(), 'manuscriptText');
   p.node('manuscriptText').value = ''; p.run('updateInputReadiness()');
   assert.equal(p.node('submitBtn').disabled, true);
+});
+
+test('生成設定へは入力後の移動だけ。空白と補助漢字の数え方をサーバーに合わせる', async () => {
+  const p = page(); await p.ready;
+  const input = p.node('manuscriptText'), next = p.node('checkOptions');
+  input.value = '  ' + '𠮷'.repeat(99); p.run('updateInputReadiness()');
+  assert.equal(next.hidden, true);
+  assert.equal(p.node('submitBtn').disabled, true);
+  input.value += 'あ'; p.run('updateInputReadiness()');
+  assert.equal(next.hidden, false);
+  p.click('checkOptions');
+  assert.equal(p.focused(), 'generationOptions');
+  input.value = ''; p.run('updateInputReadiness()');
+  assert.equal(next.hidden, true);
+  p.node('fileInput').files = [{name:'sample.txt'}]; p.node('fileInput').handlers.change();
+  assert.equal(next.hidden, false);
+  p.click('clearFile');
+  assert.equal(next.hidden, true);
+  assert.equal(p.calls.length, 0);
 });
 
 test('読み込み失敗から手入力へ戻っても原稿と他のURL項目を保つ', async () => {

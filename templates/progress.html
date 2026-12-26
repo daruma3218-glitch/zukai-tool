@@ -102,6 +102,28 @@
     .modal-browse button:disabled { opacity:.62; color:#54505f; background:transparent; border-color:#ddd9eb; }
     #modalFlagged:enabled { background:#fff8ed; color:#883e04; border-color:#f0bb84; }
     #reviewNextBtn::before { display:none; }
+    #jobSummary #reviewNextBtn.review-secondary, #jobSummary #reviewNextBtn:disabled {
+      background:white; color:#603e9a; border:1px solid #cdbbeb; box-shadow:none;
+    }
+    #jobSummary #reviewNextBtn:disabled { background:#f4f1fa; color:#625777; cursor:default; }
+    #adoptedBtn.save-ready { background:#6742b7; color:white; border-color:#6742b7; box-shadow:0 3px 0 #513492; }
+    #adoptedBtn:focus-visible, #resetSelectionBtn:focus-visible { outline:3px solid #7650bf; outline-offset:3px; }
+    #resetSelectionBtn.next-reset { min-height:44px; background:#6742b7; color:white; font-weight:700; }
+    .modal-seek [hidden], .modal-seek:not(:has(button:not([hidden]))), #modalAdoptNext[hidden] { display:none; }
+    .modal-decisions button { min-height:44px; border-radius:10px; }
+    #modalAdoptNext {
+      min-height:48px; padding:10px 18px; font-weight:700; font-size:15px; line-height:1.3;
+      background:#6943b7; color:white; box-shadow:0 3px 0 #4b2f87;
+    }
+    #modalAdoptNext:hover { background:#553196; }
+    #modalAdoptNext:disabled { box-shadow:none; opacity:.65; cursor:wait; }
+    #modalDecisions button:disabled { cursor:wait; }
+    #modalImg { max-height:50dvh; }
+    #modalRetryImage { padding:10px 14px; color:#573898; background:white; border:1px solid #bca8e4; border-radius:10px; font-weight:700; }
+    #modalImg[hidden], #modalRetryImage[hidden] { display:none; }
+    #modalAdopt, #modalRevision { font-weight:600; }
+    #modalAdopt:not(.bg-amber-400) { color:#864306; }
+    #modalTitle:focus { outline:none; }
     #modalAdopt.bg-amber-400 { color:#553600; }
     @media(max-width:800px) {
       .modal-browse { flex-direction:column; gap:6px; }
@@ -155,7 +177,14 @@
     #reviewGuide { flex-basis:100%; font-size:13px; }
     #reviewGuide:empty, #selectionResumeNote:empty { display:none; }
     #allImages[open] { flex-basis:100%; }
-    #adoptStart { min-height:34px; font-size:14px; }
+    #adoptStart { min-height:38px; font-size:14px; }
+    #selectionProgress {
+      display:block; width:100%; flex:1 0 100%; height:6px; border:0; border-radius:8px;
+      appearance:none; overflow:hidden; background:#ebe5f7; color:#7452c2; accent-color:#7452c2;
+    }
+    #selectionProgress::-webkit-progress-bar { background:#ebe5f7; }
+    #selectionProgress::-webkit-progress-value { background:#7452c2; border-radius:8px; }
+    #selectionProgress::-moz-progress-bar { background:#7452c2; border-radius:8px; }
     #selectionTools { margin-bottom:10px; }
     #excerptFinder { flex:1 1 190px; }
     #excerptSearch {
@@ -185,7 +214,8 @@
         border-radius:10px; line-height:1.4; font-size:13px; text-align:center; gap:5px;
       }
       #jobSummary #adoptedLabel { text-wrap:balance; }
-      #jobSummary #reviewNextBtn::before, #jobSummary #adoptedBtn::before { display:none; }
+      #jobSummary #adoptedBtn::before { width:18px; height:18px; flex-basis:18px; }
+      #jobSummary #adoptedBtn { justify-content:center; }
       #jobSummary #adoptTools { margin-top:4px; gap:5px; }
       #jobSummary #restartBtn { font-size:12px; padding-inline:9px; }
       #selectionTools .selection-actions { gap:6px 8px; }
@@ -197,6 +227,19 @@
       #sourceCheck { padding:9px 12px; gap:4px 7px; }
       #modalExcerpt { font-size:14px; }
       #modalDecisions { padding:9px 12px; }
+      #modal .modal-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 8px; padding:8px 12px; }
+      #modal .modal-heading > div:last-child { display:contents; }
+      #modalClose { grid-column:2; grid-row:1 / span 2; }
+      #modalDownload { font-size:12px; min-height:36px; width:fit-content; }
+      #modal .modal-browse { padding:6px 10px; }
+      .modal-decisions { gap:6px; }
+      .modal-decisions button { flex:1 1 auto; font-size:13px; padding-inline:8px; }
+      #modalAdoptNext { flex:2 1 auto; font-size:14px; padding-inline:9px; }
+    }
+    @media(max-width:365px) {
+      #modalAdoptNext { flex-basis:100%; }
+      #jobSummary #reviewNextBtn,#jobSummary #adoptedBtn { flex-basis:115px; }
+      #jobSummary #adoptedBtn::before { display:none; }
     }
   </style>
 {% include '_studio_icons.html' %}
@@ -332,6 +375,7 @@
           <p>旧形式の左右の帯がある写真だけ、上下を約8%ずつ切って16:9にします。単体保存・採用分ZIP・全候補ZIPに反映します。原本・手直し版・採用状態は変わりません。再生成は不要です。</p>
         </div>
         {% endif %}
+        <progress id="selectionProgress" max="1" value="0" aria-label="採用が決まった箇所"></progress>
         <p id="reviewGuide" class="text-sm text-gray-700" role="status"></p>
         <button id="reviewNextBtn" type="button" class="px-5 py-3 rounded-xl bg-purple-700 text-white font-bold" style="min-height:58px" onclick="reviewNextUnadopted()">画像を確認して採用 →</button>
         <details id="allImages" class="order-last"><summary>全候補のZIP</summary><a id="downloadBtn" href="" class="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 text-gray-700 font-medium rounded-xl hover:bg-gray-50 transition">
@@ -340,7 +384,7 @@
         </a>
         </details>
         <a id="adoptedBtn" href="" class="hidden inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-purple-300 text-purple-800 font-bold rounded-xl hover:bg-purple-50 transition min-h-[52px]">
-          ★ <span id="adoptedLabel">採用分だけZIP</span>
+          <span id="adoptedLabel">採用分だけZIP</span>
         </a>
         {% if material_mode %}<a class="text-sm text-purple-700" href="/materials/diagram">＋ 新しく作る</a>{% endif %}
       </div>
@@ -434,7 +478,7 @@
     <div id="modalPanel" role="dialog" aria-modal="true" aria-labelledby="modalTitle" class="max-w-5xl w-full bg-white rounded-2xl shadow-2xl" onclick="event.stopPropagation()">
       <div class="modal-heading flex items-center justify-between px-5 py-3 border-b border-gray-200">
         <div class="min-w-0">
-          <p id="modalTitle" class="text-sm font-semibold text-gray-900 truncate"></p>
+          <p id="modalTitle" tabindex="-1" class="text-sm font-semibold text-gray-900 truncate"></p>
           <p id="modalSection" class="text-xs text-gray-500 mt-0.5"></p>
         </div>
         <div class="flex items-center gap-4">
@@ -451,7 +495,8 @@
       </nav>
       <p id="modalScope" class="hidden text-xs px-5 py-2 bg-purple-50 text-purple-900" role="status">絞り込みの外にある番号です。この番号の候補だけを表示しています。</p>
       <div class="bg-gray-100 flex items-center justify-center p-4">
-        <img id="modalImg" src="" class="max-w-full max-h-[56vh] object-contain rounded-lg shadow">
+        <img id="modalImg" alt="確認中の画像" class="max-w-full max-h-[56vh] object-contain rounded-lg shadow">
+        <button id="modalRetryImage" type="button" hidden onclick="loadModalImage()">↻ 画像を再読み込み</button>
       </div>
       <section id="sourceCheck" aria-label="対応する原稿">
         <span class="source-label">原稿</span>
@@ -459,11 +504,13 @@
         <p id="modalNotes" class="text-xs text-amber-700 mt-1"></p>
       </section>
       <div id="modalDecisions" class="px-5 py-3 border-t border-gray-200">
-        <div class="flex flex-wrap items-center gap-2">
-          <button id="modalAdopt" onclick="toggleShownAdopted()" class="px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-400 text-amber-700 hover:bg-amber-50">☆ この版を採用</button>
+        <div class="modal-decisions flex flex-wrap items-center gap-2">
+          <button id="modalAdoptNext" type="button" hidden disabled onclick="adoptAndAdvance(event)">採用して次へ →</button>
+          <button id="modalAdopt" type="button" onclick="toggleShownAdopted()" class="px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-400 text-amber-700 hover:bg-amber-50">☆ この版を採用</button>
           <button id="modalChosenVersion" type="button" onclick="showAdoptedVersion()" class="hidden px-3 py-1.5 rounded-lg text-sm border border-purple-300 text-purple-900">採用版を見る</button>
           <button id="modalRevision" type="button" onclick="toggleRevision(modalState.idx)" class="px-3 py-1.5 rounded-lg text-sm border border-orange-300 text-orange-800">要修正にする</button>
         </div>
+        <p id="modalRevisionError" class="hidden mt-1 text-xs text-red-700" role="alert"></p>
         <details id="modalEditTools" class="modal-edit-tools">
           <summary>画像を直す <span>反転・文字消し・別案</span></summary>
           <div class="flex flex-wrap items-center gap-2">
@@ -477,7 +524,6 @@
         <div id="retypeRow" class="mt-2 flex flex-wrap items-center gap-2"></div>
         </details>
         <p id="editStatus" class="text-xs mt-1"></p>
-        <p id="modalRevisionError" class="hidden mt-1 text-xs text-red-700" role="alert"></p>
         <div id="versionStrip" class="mt-2 flex gap-2 overflow-x-auto"></div>
       </div>
 
@@ -541,6 +587,7 @@
     let adoptedSet = new Set();   // 採用したファイル名（元画像または手直し版）
     let revisionSet = new Set();  // 要修正は手動の印。手直しの完了や採用では解除しない
     let revisionBusy = false, revisionEpoch = 0;
+    let savingAdoption = false, advanceLock = false;
     let editsList = [];           // 手直しの記録（edits.json）
     let adoptedAt = {};           // 採用したファイル名 → 採用した時刻
     let versionsEpoch = 0;        // 採用・手直しの返事を受け取るたびに増やす（押す前に頼んだ古い一覧で上書きしない）
@@ -823,6 +870,7 @@
       scrollToSelectionStart();
     }
     function resetSelectionFilters() {
+      const follow = document.getElementById('resetSelectionBtn').classList.contains('next-reset');
       clearExcerptSearch();
       selectionView.chapter = '';
       selectionView.status = 'all';
@@ -830,7 +878,11 @@
       selectionView.offset = 0;
       saveSelectionView();
       rebuildGrid(Object.values(knownItems));
-      scrollToSelectionStart();
+      const next = document.getElementById('reviewNextBtn');
+      if (follow && !next.disabled) {
+        next.focus?.({preventScroll:true});
+        next.scrollIntoView?.({block:'center'});
+      } else scrollToSelectionStart();
     }
     function scrollToSelectionStart() {
       const first = [...els.imgGrid.querySelectorAll('[data-selection-anchor]')][0];
@@ -1104,26 +1156,31 @@
         next || flagged || matches.find(isAdopted) || matches[0] || visible.find(isAdopted) || visible[0];
       const done = items.length > 0 && jobStatus === 'completed' &&
         items.every(i => chosen.has(figureGroup(i)) && !revisionSet.has(i.filename));
-      return {target, next, flagged, done};
+      return {target, next, flagged, done, selected:chosen.size, total:new Set(items.map(figureGroup)).size};
     }
     function updateReviewGuide() {
-      const {target, next, flagged, done} = reviewGroups();
+      const {target, next, flagged, done, selected, total} = reviewGroups();
+      const progress = document.getElementById('selectionProgress');
+      progress.max = total || 1;
+      progress.value = selected;
+      progress.title = '採用済み ' + selected + ' / ' + total + ' 箇所';
+      const filtered = !!(excerptTerms.length || selectionView.status !== 'all' || selectionView.chapter);
+      const reset = filtered && !done && !next && !flagged;
       const button = document.getElementById('reviewNextBtn');
       button.disabled = !target;
       const local = document.getElementById('selectionStart');
-      local.classList.toggle('hidden', !excerptTerms.length && selectionView.status === 'all' && !selectionView.chapter);
+      local.classList.toggle('hidden', !filtered || !target);
       local.disabled = !target;
-      button.textContent = !target ? '確認できる画像はありません' :
+      button.textContent = !target ? (filtered ? '該当なし' : '確認できる画像なし') :
         target === flagged && selectionView.status === 'revision' ? '要修正の画像を確認 →' :
-        next ? '未採用の画像を確認 →' : flagged ? '要修正の画像を確認 →' : '採用した画像を見直す';
-      button.classList.toggle('opacity-60', done);
-      els.adoptedBtn.style.background = done ? '#6b21a8' : '';
-      els.adoptedBtn.style.color = done ? '#fff' : '';
-      const filtered = excerptTerms.length || selectionView.status !== 'all' || selectionView.chapter;
+        next ? '未採用の画像を確認 →' : flagged ? '要修正の画像を確認 →' : '採用分を見直す';
+      button.classList.toggle('review-secondary', done || reset);
+      els.adoptedBtn.classList.toggle('save-ready', done);
+      document.getElementById('resetSelectionBtn').classList.toggle('next-reset', reset);
       document.getElementById('reviewGuide').textContent = !target && filtered ? 'この条件で開ける画像はありません。' :
         filtered ? '採用ZIPには全章の採用分が入ります。' :
         next ? '' : flagged ? '要修正が残っています。' :
-        done ? '選定完了。「採用画像を保存」で書き出せます。' : '未完成の箇所があります。';
+        done ? '選定完了' : '未完成の箇所があります。';
     }
     function reviewNextUnadopted() {
       const {target} = reviewGroups();
@@ -1333,15 +1390,25 @@
     }
 
     async function setAdopted(filename, adopted, group) {
-      savedVersions(await postJson(`/api/adopt/${JOB_ID}`, { filename, adopted, group }));
-      rebuildGrid(Object.values(knownItems));
-      updateRetention();
-      if (modalState) renderModal();
+      savingAdoption = true;
+      if (modalState) decisionState();
+      try {
+        const data = await postJson(`/api/adopt/${JOB_ID}`, { filename, adopted, group });
+        if (!Array.isArray(data.adopted) || data.adopted.includes(filename) !== adopted) {
+          throw new Error('採用の保存を確認できませんでした。もう一度お試しください。');
+        }
+        savedVersions(data);
+        rebuildGrid(Object.values(knownItems));
+        updateRetention();
+      } finally {
+        savingAdoption = false;
+        if (modalState) renderModal();
+      }
     }
 
     async function toggleRevision(idx) {
       const item = knownItems[idx];
-      if (!item || item.status !== 'ok' || !item.filename || revisionBusy) return;
+      if (!item || item.status !== 'ok' || !item.filename || revisionBusy || savingAdoption || advanceLock) return;
       revisionBusy = true;
       revisionEpoch++;
       const error = document.getElementById('selectionError');
@@ -1387,6 +1454,7 @@
     }
 
     async function toggleCardAdopted(idx) {
+      if (savingAdoption) return;
       const item = knownItems[idx];
       if (!item || !item.filename) return;
       try {
@@ -1742,6 +1810,8 @@
       if (!modalState) return;
       const source = modalState.source;
       const targets = modalTargets();
+      document.getElementById('modalPending').hidden = !targets.pending;
+      document.getElementById('modalFlagged').hidden = !targets.revision;
       document.getElementById('modalPending').disabled = revisionBusy || !targets.pending;
       document.getElementById('modalFlagged').disabled = revisionBusy || !targets.revision;
       const position = modalSequence.indexOf(modalState.idx);
@@ -1760,18 +1830,27 @@
       const shown = modalState.shown;
       const url = imageUrl(shown);
       const img = document.getElementById('modalImg');
-      if (!img.src.endsWith(url)) img.src = url;
+      if (!img.src.endsWith(url)) loadModalImage();
       document.getElementById('modalDownload').href = url;
       const adopted = adoptedSet.has(shown);
       document.getElementById('modalChosenVersion').classList.toggle('hidden', adopted || !adoptedVersion());
       const adoptBtn = document.getElementById('modalAdopt');
-      adoptBtn.textContent = adopted ? '★ 採用中（押すと取り消し）' : '☆ この版を採用';
+      const current = knownItems[modalState.idx];
+      const chosen = current && Object.values(knownItems).some(item => figureGroup(item) === figureGroup(current) && isAdopted(item));
+      adoptBtn.textContent = adopted ? '★ 採用中（取消）' : chosen ? '☆ 追加で採用' : '☆ 採用のみ';
+      adoptBtn.title = adopted ? 'この版の採用を取り消す' : 'この版を採用して、表示を続ける';
+      adoptBtn.setAttribute('aria-pressed', String(adopted));
       adoptBtn.className = 'px-3 py-1.5 rounded-lg text-sm font-medium border ' +
         (adopted ? 'bg-amber-400 border-amber-400 text-white' : 'border-amber-400 text-amber-700 hover:bg-amber-50');
       const revisionBtn = document.getElementById('modalRevision');
       const flagged = revisionSet.has(source);
-      revisionBtn.textContent = flagged ? '要修正 ✓（解除）' : '要修正にする';
-      revisionBtn.disabled = revisionBusy;
+      revisionBtn.textContent = flagged ? '要修正 ✓（解除）' : '要修正';
+      const advance = document.getElementById('modalAdoptNext');
+      const editing = modalState.pending || edits.some(edit => ['queued','running'].includes(edit.status));
+      advance.hidden = !readyFigure(current) || !!chosen || flagged || !!editing;
+      document.getElementById('modalPending').textContent = advance.hidden ? '次の未選定へ' : '選ばず次へ';
+      advance.textContent = targets.pending ? '採用して次へ →' : targets.revision ? '採用して要修正へ →' : '採用して一覧へ';
+      decisionState();
       revisionBtn.setAttribute('aria-pressed', String(flagged));
       revisionBtn.className = 'px-3 py-1.5 rounded-lg text-sm border border-orange-300 text-orange-800 disabled:opacity-50 ' + (flagged ? 'bg-orange-100' : 'hover:bg-orange-50');
       const versions = [{ output: source, label: '元の画像', status: 'ok' }, ...edits];
@@ -1856,8 +1935,72 @@
       scheduleEditPoll();
     }
 
-    async function toggleShownAdopted() {
+    function loadModalImage() {
       if (!modalState) return;
+      const img = document.getElementById('modalImg');
+      const retry = document.getElementById('modalRetryImage');
+      retry.hidden = true;
+      img.hidden = false;
+      img.onload = img.onerror = () => {
+        if (!modalState || !img.complete) return;
+        img.hidden = !img.naturalWidth;
+        retry.hidden = !img.hidden;
+        decisionState();
+      };
+      img.src = imageUrl(modalState.shown);
+      decisionState();
+    }
+
+    function decisionState() {
+      const busy = savingAdoption || revisionBusy || advanceLock;
+      const img = document.getElementById('modalImg');
+      const next = document.getElementById('modalAdoptNext');
+      const loaded = img.complete && img.naturalWidth > 0 && !img.hidden;
+      next.disabled = next.hidden || busy || !loaded;
+      next.setAttribute('aria-busy', String(savingAdoption));
+      document.getElementById('modalAdopt').disabled = busy || (!loaded && !adoptedSet.has(modalState.shown));
+      document.getElementById('modalRevision').disabled = busy;
+    }
+
+    async function adoptAndAdvance(event) {
+      const button = document.getElementById('modalAdoptNext');
+      if (!modalState || savingAdoption || revisionBusy || advanceLock || button.disabled || button.hidden || event?.detail > 1) return;
+      const state = modalState, filename = state.shown, item = knownItems[state.idx];
+      if (!readyFigure(item) || revisionSet.has(state.source) || state.pending || adoptedSet.has(filename)) return;
+      const here = () => modalState === state && state.shown === filename;
+      document.getElementById('modalRevisionError').classList.add('hidden');
+      try {
+        await setAdopted(filename, true, item.group ?? item.index);
+      } catch (error) {
+        const box = document.getElementById(here() ? 'modalRevisionError' : 'selectionError');
+        box.textContent = error.message;
+        box.classList.remove('hidden');
+        return;
+      }
+      // 保存を待つ間に閉じた・別の版に移ったときは、今見ている画面を動かさない。
+      if (!here()) return;
+      const targets = modalTargets();
+      const next = targets.pending || targets.revision;
+      if (next) {
+        // 同じ位置の連打で、まだ見ていない次の画像を採用しない。
+        advanceLock = true;
+        setTimeout(() => { advanceLock = false; if (modalState) decisionState(); }, 400);
+        openModal(next.index);
+        document.getElementById('modalTitle').focus({preventScroll:true});
+      } else {
+        // 章の外へは自動で進まない。全章が終わった場合だけZIPへ。ダウンロードは本人が押した時だけ。
+        closeModal();
+        const reset = document.getElementById('resetSelectionBtn');
+        const target = reviewGroups().done ? els.adoptedBtn :
+          !reset.classList.contains('hidden') ? reset : document.getElementById('reviewNextBtn');
+        target.focus({preventScroll:true});
+        target.scrollIntoView?.({block:'center'});
+      }
+    }
+
+    async function toggleShownAdopted() {
+      if (!modalState || savingAdoption || revisionBusy || advanceLock) return;
+      document.getElementById('modalRevisionError').classList.add('hidden');
       const item = knownItems[modalState.idx] || {};
       try {
         await setAdopted(modalState.shown, !adoptedSet.has(modalState.shown), item.group ?? item.index);

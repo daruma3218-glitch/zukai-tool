@@ -78,10 +78,16 @@ test('同じ箇所の別案は採用を求めず、全箇所を選ぶと保存�
     3:{index:3,group:2,status:'ok',filename:'diagram_002.png'}
   }; jobStatus='completed'; adoptedSet=new Set(['diagram_001_a.png']); updateReviewGuide();`);
   assert.equal(p.element('reviewNextBtn').textContent, '未採用の画像を確認 →');
+  assert.equal(p.element('selectionProgress').max, 2);
+  assert.equal(p.element('selectionProgress').value, 1);
   p.run(`adoptedSet.add('diagram_002.png'); updateReviewGuide();`);
-  assert.match(p.element('reviewGuide').textContent, /採用画像を保存/);
-  assert.equal(p.element('adoptedBtn').style.background, '#6b21a8');
+  assert.equal(p.element('reviewGuide').textContent, '選定完了');
+  assert.equal(p.element('selectionProgress').max, 2);
+  assert.equal(p.element('selectionProgress').value, 2);
+  assert.equal(p.element('adoptedBtn').classList.contains('save-ready'), true);
+  assert.equal(p.element('reviewNextBtn').classList.contains('review-secondary'), true);
   p.run(`revisionSet.add('diagram_002.png'); updateReviewGuide();`);
   assert.equal(p.element('reviewNextBtn').textContent, '要修正の画像を確認 →');
-  assert.equal(p.element('adoptedBtn').style.background, '');
+  assert.equal(p.element('adoptedBtn').classList.contains('save-ready'), false);
+  assert.equal(p.element('reviewNextBtn').classList.contains('review-secondary'), false);
 });

@@ -22,18 +22,24 @@
       width: 20px; height: 20px;
       background: #9333ea; border-radius: 50%; cursor: pointer; border: none;
     }
-      #submitBtn { min-height:56px; font-size:17px; }
-    #dropZone:focus-visible { outline:3px solid #7553c8; outline-offset:3px; }
-    .input-cue { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
-    .input-cue img { width:64px; height:64px; object-fit:contain; flex:none; }
-    .input-cue strong,.input-cue span { display:block; }
-    .input-cue strong { color:#573898; font-size:17px; }
-    .input-cue span { color:#655b77; font-size:13px; margin-top:4px; }
-    .input-cue-link { margin-left:auto; color:#573898; background:white; border:1px solid #c9b8ed; border-radius:9px; padding:12px; font-size:13px; font-weight:700; white-space:nowrap; }
+    #submitBtn { min-height:56px; font-size:17px; }
+    #dropZone:focus-visible, #generationOptions:focus-visible { outline:3px solid #7553c8; outline-offset:3px; }
+    #studio-input, #generationOptions { scroll-margin-top:74px; }
+    @media(max-width:365px) { #studio-input, #generationOptions { scroll-margin-top:108px; } }
+    #studio-input h1 { display:flex; align-items:center; gap:10px; margin-bottom:14px; font-size:clamp(20px,4vw,26px); }
+    #studio-input h1 img { width:46px; height:46px; object-fit:contain; }
+    .input-next { margin-top:4px; min-height:44px; display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px; }
+    #checkOptions { background:#6742b7; color:white; font-weight:700; font-size:14px; min-height:44px; padding:8px 16px; border-radius:10px; }
+    #checkOptions:hover { background:#533399; }
+    #checkOptions[hidden] { display:none; }
+    .in-materials #checkOptions { background:#086457; }
     #dropZone { display:grid; grid-template-columns:36px 1fr; column-gap:12px; align-items:center; padding:14px 18px; text-align:left; }
     #dropZone svg { grid-row:span 2; width:30px; height:30px; margin:0; color:#7553c8; }
-    #manuscriptText { scroll-margin-top:100px; }
-    .generation-action-bar { position:sticky; bottom:0; z-index:20; padding:10px 0; background:rgba(255,255,255,.96); box-shadow:0 -8px 20px #4632580a; border-top:1px solid #eee5f7; }
+    #manuscriptText { scroll-margin-top:110px; min-height:9rem; height:clamp(9rem,22vh,18rem); font-size:16px; }
+    @media(min-height:620px) {
+      .generation-action-bar.can-pin { position:sticky; bottom:0; }
+    }
+    .generation-action-bar { z-index:20; padding:10px 0; background:rgba(255,255,255,.96); box-shadow:0 -8px 20px #4632580a; border-top:1px solid #eee5f7; }
     #uploadForm { padding-bottom:12px; }
     .recovery-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
     .recovery-actions.hidden { display:none; }
@@ -44,9 +50,12 @@
     #fileSelection p { font-size:13px; color:#573898; margin-bottom:8px; }
     #input-readiness { color:#655b77; }
     #mainSettings { scroll-margin-top:90px; }
-    #uploadForm input:focus-visible,#uploadForm button:focus-visible,#uploadForm summary:focus-visible,.input-cue-link:focus-visible { outline:3px solid #a48acb; outline-offset:3px; }
-    @media(max-width:500px) { .input-cue { gap:8px; flex-wrap:wrap; } .input-cue img { width:48px; height:48px; } .input-cue strong { font-size:15px; } .input-cue-link { margin-left:56px; padding:9px 12px; } }
-
+    #uploadForm input:focus-visible,#uploadForm button:focus-visible,#uploadForm summary:focus-visible { outline:3px solid #a48acb; outline-offset:3px; }
+    @media(max-width:500px) {
+      body .workspace-switcher { margin-bottom:14px; }
+      #studio-input h1 img { width:36px; height:36px; }
+      #dropZone { padding:10px 12px; gap:2px 8px; }
+    }
   </style>
 {% include '_studio_icons.html' %}
 {% if material_mode %}{% include '_material_frame.html' %}{% endif %}
@@ -70,7 +79,7 @@
   </nav>
   <p class="max-w-6xl mx-auto px-6 mt-3 text-sm"><a href="/production-history" class="text-purple-700 underline">設定・指示の履歴を見る →</a>　動画公開から30日後以降は採用画像も整理対象です。</p>
 
-  <div class="max-w-6xl mx-auto px-6 py-8"{% if history_only %} id="diagram-archive"{% endif %}>
+  <div class="max-w-6xl mx-auto px-6 pt-4 pb-8"{% if history_only %} id="diagram-archive"{% endif %}>
     <nav class="workspace-switcher" aria-label="作業へのショートカット"><a href="#studio-input" aria-current="page"><span aria-hidden="true">＋</span> 新しくつくる</a><a href="#studio-history"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2"/></svg> 保存した制作を探す <span class="history-total">{{ past_jobs|length }}</span></a></nav>
     <div class="grid grid-cols-1 lg:grid-cols-5 gap-8">
 
@@ -81,8 +90,7 @@
         <h1 class="text-2xl font-bold text-gray-900 mb-2">原稿から図解をまとめて作る</h1>
         <p class="text-sm text-gray-600 mb-4">図にしたい箇所数と候補の出し方を選びます。位置関係を伝える場面には、実際の地図データを使えます。</p>
         {% else %}
-        <h1 class="text-3xl font-bold text-gray-900 mb-2">原稿から、図解をつくる</h1>
-        <p class="text-sm text-gray-500 mb-6">原稿を入れると、図解・イメージ画像・地図の候補が並びます。</p>
+        <h1 class="font-bold text-gray-900"><img src="/static/brand/zukai-build-v1.png" width="46" height="46" alt="">原稿から図解を作る</h1>
         {% endif %}
 
         {% if not has_openai and not has_gemini %}
@@ -106,14 +114,6 @@
         </div>
         {% endif %}
 
-        {% if not material_mode %}
-        <section class="mb-6 p-4 rounded-2xl border border-purple-200 bg-purple-50" aria-label="制作の流れ">
-          <div class="input-cue"><img src="/static/brand/zukai-build-v1.png" width="72" height="72" alt=""><div><strong>まずは、完成原稿を入れる</strong><span>貼り付けでも、ファイルでも。</span></div><a href="#manuscriptText" class="input-cue-link">入力へ ↓</a></div>
-          <ol class="grid grid-cols-3 gap-2 text-xs sm:text-sm text-gray-700" style="list-style:none;padding:0">
-          <li aria-current="step" class="font-bold text-purple-800"><span class="block text-xl mb-1">①</span>原稿を入れる</li><li><span class="block text-xl mb-1">②</span>画像を確認・採用</li><li><span class="block text-xl mb-1">③</span>採用画像を保存</li></ol>
-
-        </section>
-        {% endif %}
         <form id="uploadForm" enctype="multipart/form-data" class="space-y-6" onsubmit="return false">
           {% if material_mode %}<input type="hidden" name="studio_mode" value="diagram">{% endif %}
           <div id="restoreJobNotice" class="hidden p-3 rounded-xl bg-purple-50 text-purple-800 text-sm">
@@ -136,10 +136,10 @@
           <label id="restoredNoText" class="hidden text-sm text-gray-600"><input type="checkbox" name="no_text_mode" id="noTextMode"> 元のジョブの「文字なし」を引き継ぐ</label>
 
           <!-- 原稿入力 -->
-          <div>
+          <div id="inputStep">
             <label for="manuscriptText" class="block text-sm font-medium text-gray-700 mb-2">
-              原稿
-              <span class="text-xs text-gray-400 font-normal">（100文字以上）</span>
+              原稿を入れる
+              <span class="text-xs text-gray-600 font-normal">（100文字以上）</span>
             </label>
 
             <div id="dropZone" role="button" tabindex="0" aria-label="原稿ファイルを選ぶ" class="drop-zone border-2 border-dashed border-gray-300 rounded-xl p-6 text-center cursor-pointer bg-white">
@@ -147,8 +147,8 @@
               <svg class="w-10 h-10 text-gray-400 mx-auto mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 8.25H7.5a2.25 2.25 0 00-2.25 2.25v9a2.25 2.25 0 002.25 2.25h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25H15M9 12l3 3m0 0l3-3m-3 3V2.25"/>
               </svg>
-              <p id="dropText" class="text-sm text-gray-600">原稿ファイルを選ぶ</p>
-              <p class="text-xs text-gray-400 mt-1">.txt / .md をドロップしても読み込めます</p>
+              <p id="dropText" class="text-sm text-purple-800 font-bold">原稿ファイルを選ぶ</p>
+              <p class="text-xs text-gray-600 mt-1">.txt / .md をドロップ</p>
             </div>
 
             <div id="fileSelection" class="hidden">
@@ -159,16 +159,17 @@
               id="manuscriptText"
               name="manuscript_text"
               rows="7"
-              placeholder="ここに完成原稿を貼り付けてください（100文字以上）"
+              placeholder="ここに完成原稿を貼り付けてください"
               class="mt-3 w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 text-sm resize-y"
             ></textarea>
-            <div class="text-xs text-gray-400 mt-1 text-right">
-              <span id="charCount">0</span> 文字 <span id="input-readiness" role="status">· 原稿を入れてください</span>
+            <div class="input-next text-xs text-gray-600">
+              <span><span id="charCount">0</span> 文字 <span id="input-readiness" role="status"></span></span>
+              <button type="button" id="checkOptions" aria-controls="generationOptions" hidden>生成設定へ ↓</button>
             </div>
           </div>
 
           <!-- 図解スタイル指示（任意） -->
-          <div>
+          <div id="generationOptions" tabindex="-1" role="group" aria-label="生成設定">
             <label for="userInstructions" class="block text-sm font-medium text-gray-700 mb-2">
               図解スタイルの指示
               <span class="text-xs text-gray-400 font-normal">（任意・最優先で反映）</span>
@@ -177,7 +178,7 @@
               name="user_instructions"
               id="userInstructions"
               rows="3"
-              placeholder="例: 水彩タッチでやわらかい雰囲気にして / 落ち着いたモノトーンで / 子供向けに親しみやすく"
+              placeholder="例　落ち着いた色調で。要点だけを強調する"
               class="w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 text-sm"
             ></textarea>
             <button type="button" id="restoreInstructions" class="hidden mt-1 text-xs text-purple-600 hover:underline">前回の指示を入れる</button>
@@ -385,7 +386,7 @@
           </details>
 
           <!-- 送信ボタン -->
-          <div class="generation-action-bar">
+          <div class="generation-action-bar" id="generationActions">
           <div id="settingsNotice" role="status" aria-live="polite" class="hidden p-2.5 mb-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
             <p><span class="font-semibold">いつもと違う設定です：</span><span id="settingsNoticeText"></span></p>
             <p class="mt-0.5 flex flex-wrap items-center gap-x-3"><span id="settingsNoticeOrigin" class="text-amber-800"></span><button type="button" id="settingsReset" class="font-semibold text-purple-700 hover:underline">いつもの設定に戻す</button></p>
@@ -508,10 +509,23 @@
       }
     });
 
-    // 文字カウント
+    const checkOptions = document.getElementById('checkOptions');
+    checkOptions.addEventListener('click', () => {
+      const options = document.getElementById('generationOptions');
+      options.focus({preventScroll:true});
+      options.scrollIntoView({block:'start'});
+    });
+    // 入力中に生成ボタンが本文と重ならないよう、原稿欄を通り過ぎてから固定する。
+    if ('IntersectionObserver' in window) {
+      const bar = document.getElementById('generationActions');
+      new IntersectionObserver(([entry]) => {
+        bar.classList.toggle('can-pin', !entry.isIntersecting && entry.boundingClientRect.bottom <= 100);
+      }, {rootMargin:'-100px 0px 0px'}).observe(document.getElementById('inputStep'));
+    }
+
     function updateInputReadiness() {
-      charCount.textContent = manuscriptText.value.length.toLocaleString();
-      const length = manuscriptText.value.trim().length;
+      const length = Array.from(manuscriptText.value.trim()).length;
+      charCount.textContent = length.toLocaleString();
       const remaining = Math.max(0, 100 - length);
       const hasFile = fileInput.files.length > 0;
       dropText.textContent = hasFile ? '別のファイルを選ぶ' : '原稿ファイルを選ぶ';
@@ -519,11 +533,10 @@
       document.getElementById('selectedFileName').textContent = hasFile ? fileInput.files[0].name : '';
       const ready = hasFile || remaining === 0;
       submitBtn.disabled = submitting || restoring || restoreFailed || !ready;
+      checkOptions.hidden = submitBtn.disabled;
       document.getElementById('generation-readiness').textContent = restoring ? '元の原稿を読み込んでいます…' : restoreFailed ? '上の「もう一度読み込む」か「手入力で続ける」を選んでください。' : submitting ? '原稿を送っています…' : hasFile ? '選択したファイルから生成します。' : ready ? '貼り付けた本文から生成できます。' : length ? `あと${remaining}文字で生成できます。` : '原稿を100文字以上入れると生成できます。';
-      document.getElementById('input-readiness').textContent = fileInput.files.length
-        ? '· ファイルを使用します'
-        : !length ? '· 原稿を入れてください'
-        : remaining ? `· あと${remaining}文字で生成できます` : '· 入力できました。下で作り方を選べます';
+      document.getElementById('input-readiness').textContent = hasFile ? '· ファイルを使用'
+        : length && remaining ? `· あと${remaining}文字` : '';
     }
     manuscriptText.addEventListener('input', updateInputReadiness);
     updateInputReadiness();
