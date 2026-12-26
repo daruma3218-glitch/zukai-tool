@@ -846,6 +846,7 @@ def _desktop_claude_cli():
 
 # 2026-12-25: 添付を読ませる時に AI が読めるのは、頼みごとに作る作業フォルダーの中（渡した添付）だけ。
 # 下の2つは必ず一緒に渡す。理由と確かめ方は、ワーカーの README の「添付を読ませる時の範囲」。
+# 2026-12-26: 設定（CLAUDE_READ_SETTINGS）は、添付の無い頼みにも同じ形で付ける。
 CLAUDE_READ_INSIDE = "Read(./**)"
 CLAUDE_READ_SETTINGS = json.dumps({"permissions": {"blockReadsOutsideWorkingDirectories": True}})
 
@@ -887,11 +888,11 @@ def _invoke(provider, request):
                   "--tools",",".join(tools)]
             if tools:
                 args += ["--allowedTools",",".join(CLAUDE_READ_INSIDE if name=="Read" else name for name in tools)]
-            if files:
-                args += ["--settings",CLAUDE_READ_SETTINGS]
+            args += ["--settings",CLAUDE_READ_SETTINGS]
         else:
             args=[cli,"exec","--ignore-user-config","--ephemeral","--skip-git-repo-check","--sandbox","read-only",
                   "--disable","shell_tool","--disable","apps","--disable","plugins","--disable","multi_agent",
+                  "--disable","view_image",  # 2026-12-26: 添付は --image で渡すので、絵を開く道具は使わない
                   "-c",'model_provider="openai"',"-c",'forced_login_method="chatgpt"',
                   "-c",'web_search="live"' if request["use_search"] else 'web_search="disabled"',
                   "-c",'model_reasoning_effort="'+route["effort"]+'"',"--json"]
