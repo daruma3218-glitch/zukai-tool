@@ -1967,14 +1967,15 @@
     function guardReturnClick(event) {
       if (!event?.detail) return;
       const types = ['pointerdown', 'mousedown', 'click', 'dblclick'];
+      const clear = () => { for (const type of types) document.removeEventListener(type, stop, true); };
       const stop = e => {
         if (e.button !== 0 || (e.type === 'click' && !e.detail) || e.timeStamp - event.timeStamp > 400 ||
-            Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return;
+            Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return clear();
         e.preventDefault();
         e.stopImmediatePropagation();
       };
       for (const type of types) document.addEventListener(type, stop, true);
-      setTimeout(() => { for (const type of types) document.removeEventListener(type, stop, true); }, 400);
+      setTimeout(clear, 400);
     }
 
     async function adoptAndAdvance(event) {

@@ -35,7 +35,8 @@ function page(payload = {}, {states = [{status: 'completed', succeeded: 1, phase
   root.top = root;
   let state = 0;
   const page = {title: '', hidden: false, handlers: {}, body: {style: {}}, getElementById: element,
-    addEventListener: (name, run) => { page.handlers[name] = run; }};
+    addEventListener: (name, run) => { page.handlers[name] = run; },
+    removeEventListener: (name, run) => { if (page.handlers[name] === run) delete page.handlers[name]; }};
   const context = vm.createContext({
     window: root, Notification, console, setTimeout: () => 0, clearTimeout() {}, alert: text => alerts.push(text),
     localStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }},
@@ -175,10 +176,14 @@ test('一覧へ戻った直後の同じ位置への連打だけを止める', as
   assert.equal(blocked('mousedown'), true);
   assert.equal(blocked('click'), true);
   assert.equal(blocked('dblclick'), true);
-  assert.equal(blocked('click', {detail:0}), false);
-  assert.equal(blocked('click', {clientX:210}), false);
-  assert.equal(blocked('click', {timeStamp:550}), false);
-  assert.equal(blocked('mousedown', {button:2}), false);
+  for (const [type, options] of [['click',{detail:0}], ['click',{clientX:210}],
+      ['click',{timeStamp:550}], ['mousedown',{button:2}]]) {
+    p.run('guardReturnClick({clientX:110, clientY:155, detail:1, timeStamp:100})');
+    assert.equal(blocked(type, options), false);
+    // 別の操作が挟まれば、次の章の同じ位置に出たボタンはすぐ使える。
+    assert.equal(p.page.handlers.click, undefined);
+    assert.equal(p.page.handlers.pointerdown, undefined);
+  }
 });
 
 test('採用の返答が遅れても、自分で移動した先や閉じた画面を変えない', async () => {
