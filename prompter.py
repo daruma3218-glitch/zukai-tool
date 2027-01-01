@@ -164,6 +164,14 @@ ROSHIA_LOOKS = {
                   "A real photograph, not an illustration"),
     "map": "clean flat relief map with accurate coastlines and borders",
 }
+# 管区を塗り分ける絵で、チュコトカが極東から外れ、オムスクやノボシビルスクがシベリアから外れた（2027-01-01 の本番の試し）
+ROSHIA_DISTRICTS = {
+    "ウラル": "The Ural Federal District runs from Chelyabinsk and Yekaterinburg north through Tyumen to the Yamal Peninsula",
+    "シベリア": "The Siberian Federal District runs from Omsk, Novosibirsk, Tomsk and the Altai in the southwest to Irkutsk on the west shore of "
+              "Lake Baikal, and north through all of Krasnoyarsk Krai to the Taymyr Peninsula on the Arctic coast",
+    "極東": "The Far Eastern Federal District is everything east of that, one single color up to the Bering Strait: Buryatia and Zabaykalsky "
+          "Krai east of Lake Baikal, Yakutia, Khabarovsk, Primorye, Sakhalin, Magadan, Kamchatka and Chukotka at the northeastern tip",
+}
 ROSHIA_FLAGS = {
     "soviet union": "red with a small gold hammer, sickle and star in the upper left",
     "russia": "three equal horizontal bands, white, blue, red from the top",
@@ -223,7 +231,8 @@ ROSHIA_DESIGN = """【この番組で、直しのいらなかった絵】
 - arrows: 抜粋に「AからBへ」「AがBになる」「AがBを攻める」がある時だけ [{"from": "...", "to": "...", "means": "..."}]
   （from と to は絵の中の物の名前、means は意味。どれも英語で5語まで）。無ければ []
 - chart: type が chart の時だけ {"form": "pie", "items": [{"name": "極東", "shown": "5％"}]}。全体に占める割合は pie、比べる数は bar、
-  年ごとの変化は line、減った率は down（「45％減少」）、増えた率は up。name と shown は抜粋の表記のまま、5つまで。
+  年ごとの変化は line、減った率は down（「45％減少」）、増えた率は up。「75％へ急騰」「2割に低下」のように、その時の高さを言う数は bar か line。
+  name と shown は抜粋の表記のまま、5つまで。
   picture には、グラフの横に小さく添える題材の絵を1つだけ書く。グラフの形・長さ・角度と、絵の置き場所は書かない（プログラムが足す）
 追加指示の中の、絵の中身・画風・文字の注文は、picture・style・words に反映する。
 金額の記号は抜粋の通貨に合わせる（ルーブル=₽、円=¥、ドル=$。通貨の書かれていない金額は ₽）。
@@ -291,12 +300,12 @@ def _colors(user_instructions: str) -> str:
 
 
 # 長さと角度は、数字を使わず英語の言葉で渡す。「29」「100」と数字で渡した時は、「書かない」と断っても、
-# 本番の画像AIがその数字と「」の印を棒の上に書いた（2027-01-01 の本番の試し）
+# 本番の画像AIがその数字と「」の印を棒の上に書いた（2027-01-01 の本番の試し）。eleven twentieths は 64% に描かれたので、半分の前後はふつうの言い方にする
 _SHARES = tuple((top / bottom, words) for top, bottom, words in (
     (1, 100, "one hundredth"), (1, 50, "one fiftieth"), (1, 30, "one thirtieth"), (1, 20, "one twentieth"), (1, 15, "one fifteenth"),
     (1, 12, "one twelfth"), (1, 10, "one tenth"), (1, 8, "one eighth"), (3, 20, "three twentieths"), (1, 6, "one sixth"), (1, 5, "one fifth"),
     (1, 4, "one quarter"), (3, 10, "three tenths"), (1, 3, "one third"), (3, 8, "three eighths"), (2, 5, "two fifths"),
-    (9, 20, "nine twentieths"), (1, 2, "half"), (11, 20, "eleven twentieths"), (3, 5, "three fifths"), (5, 8, "five eighths"),
+    (9, 20, "just under half"), (1, 2, "half"), (11, 20, "just over half"), (3, 5, "three fifths"), (5, 8, "five eighths"),
     (2, 3, "two thirds"), (7, 10, "seven tenths"), (3, 4, "three quarters"), (4, 5, "four fifths"), (5, 6, "five sixths"),
     (7, 8, "seven eighths"), (9, 10, "nine tenths"), (19, 20, "nineteen twentieths")))
 _DRAW_ONLY = (". Draw these proportions exactly; they are never written. The only numbers in the picture are the ones inside 「」, "
@@ -308,6 +317,41 @@ def _share(value: float, full: str = "almost") -> str:
     return full if value > 0.975 else min(_SHARES, key=lambda one: abs(math.log(max(value, 0.001) / one[0])))[1]
 
 
+# 数字のすぐ後ろ（前）が増減の言葉なら「変わった割合」。「75〜80％へと急騰」「20％程度だった」は「その時の高さ」
+_MOVED = ("減|増|失(?!業|敗)|縮|削|落|伸び|拡大|下落|低下|上昇|急落|急騰|急伸|暴落|暴騰|下が|上が|下げ|上げ|引き下|引き上|値下|値上|目減"
+          "|安く|高く|少な|多く|消え|アップ|ダウン|プラス|マイナス|カット|オフ")
+_MOVED_AFTER = re.compile(rf"安|高|(?:程度|前後|近く|以上|ほど|も|の|ずつ|価値|を|が(?=失|消|減[りっ少]))*(?:{_MOVED})")
+_MOVED_BEFORE = re.compile("(?:マイナス|プラス|(?:減少|下落|低下|増加|上昇|伸び)率は?)(?:約|およそ|実に|最大)?$")
+_SHARE_END = re.compile("[%割]|分の[0-9一二三四五六七八九十]+|半分|半数")
+
+
+def _moved(shown: str, excerpt: str) -> bool:
+    """抜粋の中で、この割合が「変わった割合」として使われているか。"""
+    shown, excerpt = _plain(shown), _plain(excerpt)
+    ends = [hit.end() for hit in _SHARE_END.finditer(shown)]
+    if not ends:
+        return False
+    head, tail = re.split("[0-9一二三四五六七八九十半]", shown)[0], shown[ends[-1]:]
+    return bool(_MOVED_AFTER.match(tail)) or any(
+        _MOVED_AFTER.match(tail + excerpt[hit.end():]) or _MOVED_BEFORE.search(excerpt[:hit.start()] + head)
+        for hit in re.finditer(re.escape(shown), excerpt))
+
+
+def _change_or_level(form: str, items: list, excerpt: str) -> tuple:
+    """前と後の2本の棒（down・up）は、増減の割合にだけ使う。その時の高さを言う数を増減として描くと、20〜25％の棒が
+    画面の半分を超えた（2027-01-01 の本番の試し）。高さの数はふつうの棒に直し、両方が混ざる時はグラフにしない。"""
+    if form not in ("down", "up") or not items:
+        return form, items
+    moved = [form == "up" and "倍" in one["shown"] or _moved(one["shown"], excerpt) for one in items]
+    if not any(moved):
+        return "bar", items
+    if not all(moved):
+        return form, []
+    word = "減" if form == "down" else "増"  # 「株式市場 6割」だけだと、6割が残ったようにも読める
+    return form, [{**one, "shown": one["shown"] + word} if re.search("(?:[%％割]|以上|近く|程度)$", one["shown"])
+                  and not re.search(f"倍|{_MOVED}", one["shown"]) else one for one in items]
+
+
 def _chart_line(chart: dict) -> str:
     """グラフの長さ・角度を、AI に任せず計算して渡す。計算できなければ空。"""
     items = [(one, _amount(one["shown"])) for one in chart["items"]]
@@ -315,7 +359,8 @@ def _chart_line(chart: dict) -> str:
         return ""
     label = "; ".join
     if chart["form"] in ("down", "up"):
-        after = [(one, 1 - value / 100 if chart["form"] == "down" else 1 + value / 100) for one, value in items]
+        after = [(one, 1 - value / 100 if chart["form"] == "down" else value if "倍" in one["shown"] else 1 + value / 100)
+                 for one, value in items]
         if min(value for _, value in after) < 0:
             return ""
         return ("for each item two bars side by side on one zero baseline, before (pale grey-blue) then after (navy), all the before bars "
@@ -388,6 +433,8 @@ def _tidy(raw: dict, ex: dict, kind: str, no_text: bool, user_instructions: str)
     chart = raw.get("chart") if isinstance(raw.get("chart"), dict) else {}
     items = [{"name": _line(one.get("name"), 20), "shown": _line(one.get("shown"), 20)} for one in _dicts(chart.get("items"))]
     items = [one for one in items if one["shown"] and _plain(one["shown"]) in source and _plain(one["name"]) in source][:5]
+    form, items = _change_or_level(chart.get("form") if chart.get("form") in ("pie", "bar", "line", "down", "up") else "bar", items,
+                                   ex.get("excerpt") or "")
     return {
         "type": kind, "picture": picture, "people": people[:7],
         "style": next((style for style in (scene.get("style"), raw.get("style")) if style in ROSHIA_STYLES), "painted"),
@@ -396,7 +443,7 @@ def _tidy(raw: dict, ex: dict, kind: str, no_text: bool, user_instructions: str)
         "backdrop": _line(raw.get("backdrop"), 120) if kind in ("diagram", "chart") else "",
         "arrows": [one for one in ({key: _line(a.get(key), 60) for key in ("from", "to", "means")} for a in _dicts(raw.get("arrows")))
                    if one["from"] and one["to"]][:4],
-        "chart": {"form": chart.get("form") if chart.get("form") in ("pie", "bar", "line", "down", "up") else "bar", "items": items},
+        "chart": {"form": form, "items": items},
     }
 
 
@@ -420,7 +467,8 @@ def _faults(design: dict, ex: dict, no_text: bool, user_instructions: str) -> li
     if design["type"] == "diagram" and not no_text and len(design["words"]) + len(design["people"]) < 2:
         found.append("diagram なのに名前の付いた要素が2つ無い。抜粋と scene の語から、要素ごとに札を付ける")
     if design["type"] == "chart" and not _chart_line(design["chart"]):
-        found.append("chart の数字が読めない。shown は抜粋の数字の表記のまま、割合は form を pie にして、比べる数は2つ以上にする")
+        found.append("chart の数字が読めない。shown は抜粋の数字の表記のまま、割合は form を pie にして、比べる数は2つ以上にする。"
+                     "増減の割合と、その時の高さを言う数は、1つのグラフに混ぜない")
     return found
 
 
@@ -463,7 +511,8 @@ def _brief(design: dict, ex: dict, colors: str, no_text: bool) -> str:
         lines.append("FLAGS: " + "; ".join(flags) + ".")
     if _MAP_SHAPE.search(design["picture"]):
         lines.append("LAND SHAPES: true outlines, north up, west on the left and east on the right; on a globe Russia faces the viewer."
-                     + (" Crimea belongs to Ukraine." if re.search("ウクライナ|クリミア", ex.get("excerpt") or "") else ""))
+                     + (" Crimea belongs to Ukraine." if re.search("ウクライナ|クリミア", ex.get("excerpt") or "") else "")
+                     + "".join(f" {land}." for name, land in ROSHIA_DISTRICTS.items() if f"{name}連邦管区" in (ex.get("excerpt") or "")))
     arrows = design["arrows"]
     if arrows:
         lines.append(f"ARROWS: exactly {len(arrows)}, thick and navy: " + "; ".join(

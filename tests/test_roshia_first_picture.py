@@ -310,6 +310,41 @@ def test_no_calculated_number_can_end_up_in_the_picture(form, items):
     assert "never written" in text and "the marks 「」 themselves are not drawn" in text
 
 
+@pytest.mark.parametrize("asked, items, excerpt, form, shown", [
+    # 本番の試しで、賛成率の「20〜25％」と「75〜80％」が、増えた割合として描かれた（2027-01-01）
+    ("up", (("侵攻直前", "20～25％"), ("数週間のうちに", "75～80％")), "侵攻直前まで20～25％程度だった賛成率は、数週間のうちに75～80％へと急騰します。",
+     "bar", ["20～25％", "75～80％"]),
+    ("down", (("投資", "45％減少"), ("株式市場", "6割")), "投資は45％減少し、株式市場は6割もの価値を失います。", "down", ["45％減少", "6割減"]),
+    ("down", (("支持率", "20％"),), "支持率は20％まで下落しました。", "bar", ["20％"]),
+    ("down", (("生産", "３分の２"),), "生産は３分の２に減りました。", "bar", ["３分の２"]),
+    ("down", (("軍", "50万人"),), "軍は50万人減りました。", "bar", ["50万人"]),
+    ("down", (("成長率", "5％"),), "成長率はマイナス5％でした。", "down", ["5％減"]),
+    ("down", (("賃金", "3割以上"),), "賃金は3割以上下がりました。", "down", ["3割以上減"]),
+    ("up", (("兵力", "２割"),), "兵力は２割増えました。", "up", ["２割増"]), ("up", (("GDP", "3倍"),), "GDPは3倍に増えました。", "up", ["3倍"]),
+    ("down", (("投資", "45％"), ("失業率", "20％")), "投資は45％減少し、失業率は20％になりました。", "down", []),
+    ("pie", (("極東", "5％"),), "極東は5％減りました。", "pie", ["5％"])])
+def test_a_level_is_not_drawn_as_a_change(asked, items, excerpt, form, shown):
+    got = prompter._change_or_level(asked, [{"name": name, "shown": text} for name, text in items], excerpt)
+    assert (got[0], [one["shown"] for one in got[1]]) == (form, shown)
+
+
+def test_level_bars_and_times_reach_the_picture_with_the_right_lengths(monkeypatch):
+    ex = point(kind="chart", excerpt="侵攻直前まで20～25％程度だった賛成率は、数週間のうちに75～80％へと急騰します。")
+    got = made(monkeypatch, ex, design(words=[], chart={"form": "up", "items": [
+        {"name": "侵攻直前", "shown": "20～25％"}, {"name": "数週間のうちに", "shown": "75～80％"}]}))
+    assert "「20～25％」, three tenths as tall as the tallest bar; 「数週間のうちに」「75～80％」, the tallest bar" in got["prompt"]
+    assert "before bar" not in got["prompt"]
+    assert "the before bar is one third as tall as its after bar" in chart("up", ("GDP", "3倍"))
+    assert "just over half as tall as" in chart("down", ("投資", "45％減少")) and "just under half as tall as" in chart("down", ("a", "55％減"))
+
+
+def test_federal_districts_are_described_only_when_the_script_names_them(monkeypatch):
+    picture = "A large map of present-day Russia fills the frame, with the two eastern regions raised above the rest in two colors, rivers and lakes."
+    two = made(monkeypatch, point(excerpt="シベリア連邦管区と極東連邦管区という二つの行政区域です。"), design(picture=picture, words=[]))["prompt"]
+    assert "Chukotka at the northeastern tip" in two and "from Omsk, Novosibirsk" in two and "Ural Federal District" not in two
+    assert "Federal District" not in made(monkeypatch, point(excerpt="シベリアは広い土地です。"), design(picture=picture, words=[]))["prompt"]
+
+
 def test_numbers_that_cannot_be_compared_make_no_chart():
     # 比べる相手の無い数・読めない数・足すと100%を超える割合
     assert not any((chart("bar", ("a", "5人")), chart("bar", ("a", "多数"), ("b", "2")), chart("pie", ("a", "60%"), ("b", "70%")),
