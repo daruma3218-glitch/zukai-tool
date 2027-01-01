@@ -7,7 +7,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio_home.css', v='20261110') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio_home.css', v='20270101') }}">
   <style>
     body { font-family: 'Inter', 'Noto Sans JP', sans-serif; }
     .drop-zone { transition: all 0.2s; }
@@ -418,6 +418,7 @@
             {% if history_only %}
             <p class="history-intro">図解スタジオと同じ案件を開きます。採用・要修正・手直しは両方の画面に反映されます。</p>
             {% if retention_notice %}<p class="diagram-cost">{{ retention_notice }}</p>{% endif %}
+            {% if first_use %}{% include "_first_use.html" %}{% endif %}
             {% else %}
             <p class="history-intro">最近の{{ past_jobs|length }}件から、続きを開けます。{% if material_mode %}<a href="/materials/diagram/history">すべての図解を検索 →</a>{% endif %}</p>
             {% endif %}

@@ -1,0 +1,22 @@
+{# 最初に描いた絵を、そのまま採用できた割合（first_use.table）。過去の図解の一覧の上に、閉じた1行で置く #}
+{% macro rate(row) %}<td><span class="use-rate"><b>{{ row.percent }}%</b><span class="use-bar" aria-hidden="true"><i style="width:{{ row.percent }}%"></i></span></span><small>採用{{ row.chosen }}枚のうち{{ row.same }}枚がそのまま</small></td>
+  <td data-label="手直しして採用">{{ row.chosen - row.same }}</td>{% endmacro %}
+{% macro line(row) %}<tr{% if row.why %} class="aside"{% endif %}>
+  <th scope="row"><a href="{{ row.href }}">{{ row.title }}</a><small>{{ row.day }}</small>{% if row.why %}<small>{{ row.why }}なので、合計に入れていません</small>{% endif %}</th>
+  {{ rate(row) }}
+</tr>{% endmacro %}
+<details class="first-use">
+<summary><strong>最初の絵をそのまま使えた割合</strong>
+  {% if first_use.before.chosen %}<span>改善前 <b>{{ first_use.before.percent }}%</b></span>{% endif %}
+  {% if first_use.after.chosen %}<span aria-hidden="true">→</span> <span>改善後 {% if first_use.after.chosen >= first_use.enough %}<b>{{ first_use.after.percent }}%</b>{% else %}まだ{{ first_use.after.chosen }}枚だけ{% endif %}</span>{% endif %}</summary>
+<p>AIが最初に描いた絵を、手直しせずに採用できた画像の割合です。高いほど、手直しが減っています。<br>2027年1月1日に、最初の絵の作り方を改善しました。新しく作る回の数は、<a href="https://sozai.apprendre.jp/materials?channel=russia#production-history" target="_blank" rel="noopener">素材スタジオの制作履歴 ↗</a> に出ます。</p>
+<table id="first-use">
+<thead><tr><th scope="col">回</th><th scope="col">そのまま使えた割合</th><th scope="col">手直しして採用</th></tr></thead>
+<tbody>
+{% for row in first_use.new %}{{ line(row) }}{% endfor %}
+{% if first_use.before.chosen %}<tr class="use-total"><th scope="row">改善前の合計<small>手直しをした{{ first_use.before.jobs }}回</small></th>{{ rate(first_use.before) }}</tr>{% endif %}
+{% for row in first_use.old %}{{ line(row) }}{% endfor %}
+</tbody>
+</table>
+<p class="history-help">採用が{{ first_use.shown }}枚より少ない回は、表には出さず、合計にだけ入れています。</p>
+</details>

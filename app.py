@@ -126,6 +126,7 @@ def login_required(f):
     return decorated
 
 
+import first_use
 import production_history
 production_history.install(app, login_required, lambda: OUTPUT_DIR, diagram=True)
 
@@ -700,11 +701,14 @@ def index():
     history_only = request.endpoint == "material_history"
     card = subscription_runtime.clean_card(request.args.get("card", ""))
     # 過去ジョブ一覧
-    past_jobs = []
+    past_jobs, counted = [], []  # counted：最初の絵をそのまま使えた割合の表に出す回
     last_run = None  # 直近の完了ジョブの実績（作成画面の所要時間の目安に使う）
     if OUTPUT_DIR.exists():
         for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
-            if not d.is_dir() or job_directory(OUTPUT_DIR, d.name) is None or production_history.retired(d):
+            if not d.is_dir() or job_directory(OUTPUT_DIR, d.name) is None:
+                continue
+            retired = production_history.retired(d)
+            if retired and not (history_only and first_use.kept(d)):
                 continue
             manifest = load_json(d / "manifest.json", {})
             job_state = load_json(d / "job.json", {})
@@ -713,6 +717,12 @@ def index():
             if not isinstance(job_state, dict):
                 job_state = {}
             if not manifest and not job_state:
+                continue
+            title = saved_title(d, manifest, job_state) or d.name
+            if history_only:
+                counted.append({"id": d.name, "title": title, **first_use.count(d), "href": (
+                    "/production-history/" + d.name if retired else url_for("material_progress", job_id=d.name))})
+            if retired:  # 公開後に画像を片付けた回。一覧には出さず、割合の表にだけ残す
                 continue
             # Only a public card ID is needed to find existing work. Do not
             # send manuscripts, prompts or authentication data to the host.
@@ -724,7 +734,7 @@ def index():
             past_jobs.append({
                 "id": d.name,
                 "card": job_card,
-                "title": saved_title(d, manifest, job_state) or d.name,
+                "title": title,
                 "status": job_state.get("status", "unknown"),
                 "succeeded": manifest.get("succeeded", job_state.get("succeeded", 0)),
                 # 候補モードは「箇所数」ではなく予定の枚数と比べる（19/10 ではなく 19/20）
@@ -743,6 +753,7 @@ def index():
         openai_image_models=[{"id": m, "label": l} for m, l in OPENAI_IMAGE_MODEL_CHOICES],
         default_openai_model=resolve_openai_image_model(),
         past_jobs=past_jobs if history_only else past_jobs[:30],
+        first_use=first_use.table(counted),
         last_run=last_run,
         image_task_limit=IMAGE_TASK_LIMIT,
         has_anthropic=bool(os.environ.get("ANTHROPIC_API_KEY")),
