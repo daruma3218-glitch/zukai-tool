@@ -95,10 +95,13 @@ def required_key(target: str, settings: dict) -> str:
     return "OPENAI_API_KEY" if settings["provider"] == generator.PROVIDER_GPT_IMAGE else "GEMINI_API_KEY"
 
 
-def design(item: dict, target: str, settings: dict, output_name: str, client=None) -> dict:
-    """ASTRA に新しい種類での画像を設計させ、1枚分の生成項目を返す。"""
+def design(item: dict, target: str, settings: dict, output_name: str, client=None, lessons: str = "") -> dict:
+    """ASTRA に新しい種類での画像を設計させ、1枚分の生成項目を返す。
+
+    item の scene（抽出の段で決めた時代・場所・人物）は、あればそのまま使う。lessons は「この番組で最近人が直した点」（任意）。
+    """
     point = {"index": 1, "type": target,
-             **{key: item.get(key) for key in ("excerpt", "section", "keypoint") if item.get(key)},
+             **{key: item.get(key) for key in ("excerpt", "section", "keypoint", "scene") if item.get(key)},
              "allowed_terms": [t for t in item.get("allowed_terms") or [] if isinstance(t, str)]}
     instructions = settings["user_instructions"]
     if target == "diagram":
@@ -117,7 +120,7 @@ def design(item: dict, target: str, settings: dict, output_name: str, client=Non
     designed = prompter.generate_prompts_batch(
         client or get_anthropic_client(), [point], settings["title"], instructions,
         settings["worldview_preset"], settings["no_text_mode"] or bool(item.get("no_text")), candidate_mode="single",
-        map_mode="data" if target == "map" else "ai")
+        map_mode="data" if target == "map" else "ai", **({"lessons": lessons} if lessons else {}))
     result = designed[0] if designed else {}
     if not result or result.get("fallback"):
         raise RetypeError("ASTRA から画像の設計が返りませんでした。少し待ってから、もう一度お試しください")
@@ -127,6 +130,8 @@ def design(item: dict, target: str, settings: dict, output_name: str, client=Non
              "prompt": result.get("prompt") if isinstance(result.get("prompt"), str) else ""}
     if settings["no_text_mode"] or item.get("no_text"):
         entry["no_text"] = True
+    if item.get("scene"):
+        entry["scene"] = item["scene"]
     if target == "map":
         entry["render"] = "map"
         entry["map_spec"] = result.get("map_spec") if isinstance(result.get("map_spec"), dict) else {}

@@ -10,6 +10,8 @@ import json
 import os
 import re
 import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 import anthropic
@@ -91,6 +93,178 @@ def limit_maps(items: list, user_instructions: str = "", log: Optional[Callable]
     return changed
 
 
+# ---- ロシア解体新書の最初の絵（2027-01-01） ----
+# 担当者が仕上げた782枚を数えると、図解で始めた絵の4割がイメージ画像に替わり、時代・場所・人物の直しが続いていた。
+# 抜粋だけを見る設計の段では「彼」が誰か、いつ・どこの話かが分からない。原稿の全体を読む段で、場面を先に決めておく。
+SCENE_BATCH = 25
+
+ROSHIA_TYPE_RULES = """【type の決め方（この番組の担当者が仕上げた782枚から）】
+- illustration（全体の6割）: 基本はこれ。人・物・場所・国の形・旗・アイコンで、文の意味が1枚で伝わる場面。
+  主張や性質が1つの文、理由や限界の前置き、組織や制度が1つだけの文、数字が1つだけの文、たとえの文もこれ
+- diagram（2割強）: 名前のある要素が2つ以上あり、その間の関係（手順・原因と結果・前と後・結びつき・対立・分担）が抜粋の中に
+  書いてある時だけ
+- chart: 同じ物差しの数字が2つ以上ある時、全体に占める割合、増えた率・減った率の時。人数・面積などの数字が1つだけの文と、
+  「300万人から400万人」「2倍から3倍」のように1つの数を幅で言う文は illustration
+- realphoto（1割弱）: 仮の type が realphoto の文のうち、今もある場所・建物・風景と、名前の出ない戦場や群衆。名前のある人が主役なら illustration
+- map（ごくわずか）: 国境線・鉄道や川の沿線・海峡や航路のように、今の地図に引いてある線そのものが要点の時だけ。"map_focus" に見せる線を書く。
+  ある地域がどこか・どれだけ広いかを示す文は illustration（国の実際の形を描き、その地域だけ色を変えて札を付ける）
+実際に直された例:
+- 「書記長は、全国の地方党書記や重要ポストの人事を一手に握っていた」 diagram → illustration
+- 「党の末端から中枢までを、自分の手中で動く人々で埋めていきました」 diagram → illustration
+- 「この雪解けは不徹底でした。限界は三つの面に表れていました」 diagram → illustration
+- 「スターリンを批判することは許されましたが、体制を批判することは許されなかった」 diagram → illustration
+- 「今度は穏健派のブハーリン、ルイコフ、トムスキーと組み」 diagram → illustration
+- 「農業の集団化と、重工業を一気に建設する五カ年計画を打ち出しました」 diagram → illustration
+- 「処刑された人は68万1,692人にのぼります」 chart → illustration
+- 「中央アジアへ流刑となった後、国外へ追放されました」 map → illustration
+- 「ウラル山脈より東側を、東ロシアと呼びます」 map → illustration
+- 「書類に目を通し、会議を設定し、地方からの報告をさばく」 realphoto → illustration
+そのままで良かった例:
+- 「ジノヴィエフとカーメネフと手を組み、トロイカと呼ばれる三頭体制を作りました」 diagram
+- 「次の3段階にわけて、ライバルたちを落としていきました」 diagram
+- 「強制収容所から政治犯が釈放され、処刑された人々の名誉回復も進められました」 diagram
+- 「約20万人だった党員は、70万人、350万人へと膨らみました」 chart
+- 「再審査した34万件のうち、名誉回復に至ったのは4％でした」 chart"""
+
+
+def first_picture_on(worldview_preset: str) -> bool:
+    """ロシアの新しい最初の絵を使うか。ZUKAI_ROSHIA_FIRST=off で、2026年12月までの動きに戻る（prompter にも同じ関数がある）。"""
+    return ((worldview_preset or "").strip() == "roshia"
+            and os.environ.get("ZUKAI_ROSHIA_FIRST", "").strip().lower() not in ("off", "0", "false", "no"))
+
+
+def _chartable(excerpt: str) -> bool:
+    """長さや角度を決められる数字があるか。割合が1つか、年のほかに数字が2つ以上ある文だけをグラフにする。"""
+    text = re.sub(r"\d{2,4}年[代間]?", "", unicodedata.normalize("NFKC", excerpt).replace(",", ""))
+    return bool(re.search(r"[\d一二三四五六七八九十]\s*(%|割|分の)|半分|半数", text)) or len(re.findall(r"\d[\d.]*", text)) >= 2
+
+
+def _short(value, limit: int) -> str:
+    """1行にそろえ、長い時は英単語の途中で切らない。"""
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text if len(text) <= limit else re.sub(r" \S*$", "", text[:limit + 1])[:limit]
+
+
+def _scene(raw: dict, excerpt: str, manuscript_text: str) -> dict:
+    """AI が決めた場面のうち、確かめられた物だけを残す。人の名前と絵に入れる語は、原稿の表記のまま。"""
+    start = manuscript_text.find(excerpt)
+    near = manuscript_text[max(0, start - 400):start + len(excerpt) + 900] if start >= 0 else excerpt
+    if isinstance(raw.get("when"), str):  # 時代の説明に出た指導者の名前から、場面にいない本人が描かれるのを防ぐ
+        raw = dict(raw, when=re.sub(r",?\s*under (President |General Secretary )?[A-Z][\w.]+( [A-Z][\w.]+)*", "", raw["when"]))
+    scene = {key: _short(raw.get(key), limit)
+             for key, limit in (("when", 80), ("where", 120), ("crowd", 160), ("show", 120))}
+    people = []
+    for one in raw.get("people") if isinstance(raw.get("people"), list) else []:
+        name = _short(one.get("name"), 16) if isinstance(one, dict) else ""
+        if name and name in manuscript_text and name not in [p["name"] for p in people]:
+            people.append({"name": name, "look": _short(one.get("look"), 160)})
+    words, borrowed = [], 0
+    for word in raw.get("words") if isinstance(raw.get("words"), list) else []:
+        word = _short(word, 24)
+        if not word or word in words:
+            continue
+        if word not in excerpt:  # 「二つの理由」の中身など。すぐ近くの文の言葉だけを、3つまで借りる
+            if word not in near or borrowed >= 3:
+                continue
+            borrowed += 1
+        words.append(word)
+    flags = [_short(flag, 30) for flag in raw.get("flags") or [] if _short(flag, 30)] if isinstance(raw.get("flags"), list) else []
+    scene.update(people=people[:7], words=words[:5], flags=flags[:6])
+    return {key: value for key, value in scene.items() if value}
+
+
+def settle_scenes(client, manuscript_text: str, items: list, user_block: str = "", log: Optional[Callable] = None,
+                  cancel_check=None) -> int:
+    """選んだ要所ごとに、種類・時代・場所・人物を、原稿の全体から決め直す。戻り値は場面が決まった数。
+
+    返らなかった要所は、抽出のままで続ける（画像を作る前に止めるほどの失敗ではない）。
+    """
+    log = log or (lambda *a, **kw: None)
+    system = ("あなたはロシアの歴史と国際政治を扱う動画の演出家です。原稿の全体を読み、選ばれた文を1枚の絵にするために、"
+              "いつ・どこで・だれが・何をする場面かを決めます。結果は必ずJSON配列のみで返してください。")
+
+    def ask(batch):
+        asked = json.dumps([{"index": item["index"], "type": item["type"], "excerpt": item["excerpt"]} for item in batch],
+                           ensure_ascii=False, indent=1)
+        query = f"""下の原稿から選んだ{len(batch)}個の文を、1文につき1枚の絵にします。原稿の前後を読んで、文ごとの場面を決めてください。
+
+【原稿本文】
+---
+{manuscript_text[:60000]}
+---
+
+【絵にする文（type は仮）】
+{asked}
+{user_block}
+{ROSHIA_TYPE_RULES}
+
+【文ごとに決めること】
+- type: 上の決め方で選び直す。仮の type が illustration の文は illustration のまま
+- when: その文が語っている時。年と、その時の国（英語。例 "1923, early Soviet Union"）。今の話は "today"。指導者の名前は書かない
+- where: 国・地域・町・部屋まで（英語。例 "a village office in Yakutia, Russian Far East"）。
+  話が地方・東ロシア・隣の国なら、その土地にする。モスクワにするのは、原稿の話がモスクワの時だけ
+- people: 原稿に名前があり、この文の場面にいる人。「彼」「三人」「側近たち」は、だれを指すかを原稿から読み取って入れる。
+  name は原稿の表記のまま。look は英語の氏名、その時の年齢、本人と分かる顔・髪・服（15語くらい）。
+  名前のない人の文では空にする。有名な政治家を代わりに立てない
+- crowd: 名前のない人が出る時だけ。人数・仕事・民族・年齢の幅・服（英語で20語まで）
+- words: 絵に入れる日本語。illustration は3語まで、diagram と chart は5語まで、realphoto は無し。この文の語を原文のまま使う。
+  この文に無い語を使ってよいのは、「二つの理由」「三つの面」のように中身が近くの文にある時だけ（原稿の表記のまま）
+- flags: 国や同盟を比べる文と、国そのものが主役の文だけ。その時代の旗の持ち主（英語。例 "Soviet Union", "Finland", "NATO"）
+- show: 主役と、していること（日本語40字まで）。文の意味が一目で伝わる、目に見える場面。
+  人物の影・中身の空いた箱・括弧や枠線でまとめる図にしない。塗り分けの色は書かない（配色はプログラムが決める）
+
+【返す形】
+[{{"index": 1, "type": "illustration", "when": "...", "where": "...", "people": [{{"name": "...", "look": "..."}}], "crowd": "...", "words": ["..."], "flags": ["..."], "show": "..."}}]
+必ず{len(batch)}個、JSON配列のみで返すこと。"""
+        return claude_query(client, query, system, max_tokens=16000, model=CLAUDE_MODEL, workload="diagram_selection",
+                            cancel_check=cancel_check)
+
+    batches = [items[i:i + SCENE_BATCH] for i in range(0, len(items), SCENE_BATCH)]
+    log("extractor", f"{len(items)} 個の場面の時代・場所・人物と種類を、原稿の全体から確かめています...")
+    settled, changed = 0, 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        answers = [pool.submit(ask, batch) for batch in batches]
+        for batch, answer in zip(batches, answers):
+            try:
+                found = {str(one.get("index")): one for one in parse_json_array(answer.result()) if isinstance(one, dict)}
+            except RequestCancelled:
+                for waiting in answers:
+                    waiting.cancel()
+                raise
+            except Exception as exc:
+                log("warn", f"場面を決められなかった {len(batch)} 個は、抽出のままで続けます", str(exc)[:200])
+                continue
+            for item in batch:
+                raw = found.get(str(item["index"]))
+                if not raw:
+                    continue
+                item["scene"] = _scene(raw, item["excerpt"], manuscript_text)
+                settled += 1
+                kind, before = raw.get("type"), item["type"]
+                if before == "illustration":
+                    kind = before  # イメージ画像で始めて採用された341枚のうち、別の種類で終わったのは14枚だけ。ここでは変えない
+                elif kind == "realphoto" and (before != "realphoto" or item["scene"].get("people")):
+                    # 図を写真に替えた例は少ない。名前のある人は、本物の写真と取り違えない絵にする
+                    kind = "illustration" if before == "realphoto" else before
+                if before == "realphoto" and kind == "illustration":
+                    item["scene"]["style"] = "painted"  # 写真の候補だった文は、落ち着いた写実寄りの絵に
+                if (kind if kind in VALID_TYPES else before) == "chart" and not _chartable(item["excerpt"]):
+                    kind = "illustration"
+                if kind == "map" and before != "map":
+                    item["map_focus"] = _short(raw.get("map_focus"), 80)
+                    kind = kind if item["map_focus"] else before
+                if kind in VALID_TYPES and kind != before:
+                    item["type"] = kind
+                    changed += 1
+                if item["type"] == "map":
+                    item.setdefault("map_alt", "illustration")
+                else:
+                    item.pop("map_focus", None)
+                    item.pop("map_alt", None)
+    log("extractor", f"場面を確認: {settled}/{len(items)} 個（種類を決め直したのは {changed} 個）")
+    return settled
+
+
 def analyze_manuscript(
     client: anthropic.Anthropic,
     manuscript_text: str,
@@ -152,10 +326,14 @@ def extract_visual_points(
     log: Optional[Callable] = None,
     cancel_check=None,
     type_examples: Optional[list] = None,
+    worldview_preset: str = "",
+    lessons: str = "",
 ) -> list:
     """原稿からN個の視覚化ポイントを抽出する。
 
     type_examples は、過去にディレクターが種類を直した例（type_feedback.examples）。判定の参考に渡す。
+    worldview_preset が "roshia" の時は、選んだ後に原稿の全体から場面（時代・場所・人物）を決め、各項目の scene に持たせる。
+    lessons は「この番組で最近人が直した点」の文（任意）。場面を決める時の参考に渡す。
 
     【重要】ハルシネーション防止のため、すべて原文ママの文字列を使う:
         - excerpt: 原稿そのままの一節（1〜3文）
@@ -365,6 +543,10 @@ JSON配列のみで返すこと:
 
     final = excerpts[:target_count]
     log("extractor", f"最終抽出数: {len(final)} 個")
+    if final and first_picture_on(worldview_preset):
+        if lessons.strip():
+            user_block += f"\n【この番組で最近人が直した点（同じ直しが要らないように）】\n{lessons.strip()}\n"
+        settle_scenes(client, manuscript_text, final, user_block, log, cancel_check)
     limit_maps(final, user_instructions, log)
 
     # 足りない分を題名だけの項目で埋めない。中身の無い絵が並び、画像代だけがかかっていた（2026-12-24）

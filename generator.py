@@ -126,6 +126,8 @@ def _retry_delay(err: str, attempt: int, attempts: int, busy_seconds: int = 30) 
 # 出力アスペクト比（16:9 に統一）
 TARGET_RATIO = 16 / 9
 PHOTO_SIZE = "1536x864"
+# prompter.BRIEF_MARK と同じ印。この印で始まる指示は完成形で、実写風でなくても 16:9 のまま描く（左右に余白を足さない）
+BRIEF_MARK = "FINAL PICTURE BRIEF"
 
 
 def _detect_background_color(img: "Image.Image") -> tuple:
@@ -217,7 +219,10 @@ def _build_full_prompt(
 
     allowed_terms には「画像内に入れて良い日本語の語句」のホワイトリストを渡す。
     リストに無い文字・ラベル・数値はすべて画像から除外するよう AI に厳格指示する。
+    設計の段で組み立て終えた指示（prompter.BRIEF_MARK で始まる文）は、決まりの文を足さずにそのまま渡す。
     """
+    if user_prompt.startswith("FINAL PICTURE BRIEF"):
+        return user_prompt
     style_hints = {
         "illustration": (
             "Style: choose the most fitting illustration style for the content "
@@ -334,7 +339,8 @@ def _sync_generate_image_gemini(
                 contents=full_prompt,
                 config=types.GenerateContentConfig(
                     response_modalities=["TEXT", "IMAGE"],
-                    image_config=types.ImageConfig(aspect_ratio="16:9") if full_photo else None,
+                    image_config=(types.ImageConfig(aspect_ratio="16:9")
+                                  if full_photo or full_prompt.startswith(BRIEF_MARK) else None),
                 ),
             )
 
@@ -434,7 +440,7 @@ def _sync_generate_image_openai(
             if lasting:
                 return False, lasting
             # サイズを拒否された時だけ、同じモデルの従来サイズで再試行。画像処理枠は取り直さない。
-            if (full_photo and size == PHOTO_SIZE and "size" in err_lower
+            if (size == PHOTO_SIZE and "size" in err_lower
                     and any(s in err_lower for s in ("invalid", "unsupported", "not supported", "must be"))):
                 size = "1536x1024"
                 continue
@@ -621,7 +627,7 @@ class ParallelImageGenerator:
             return _sync_generate_image_openai(
                 self.openai_client, full_prompt, output_path,
                 model_name=self.openai_model,
-                size=PHOTO_SIZE if full_photo else self.openai_size,
+                size=PHOTO_SIZE if full_photo or full_prompt.startswith(BRIEF_MARK) else self.openai_size,
                 quality=self.openai_quality,
                 cancel_check=self.cancel_check,
                 full_photo=full_photo,

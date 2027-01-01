@@ -219,6 +219,7 @@ class DiagramPipeline:
             log=self._log,
             cancel_check=self.cancel_check,
             type_examples=type_examples,
+            worldview_preset=self.worldview_preset,
         )
         check_cancel(self.cancel_check)
         save_json(self.output_dir / "excerpts.json", {"items": excerpts})
