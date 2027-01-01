@@ -6,6 +6,7 @@
 """
 
 import json
+import math
 import os
 import re
 import unicodedata
@@ -289,8 +290,22 @@ def _colors(user_instructions: str) -> str:
                      for name, role, code, look in ROSHIA_COLORS)
 
 
-# 計算した数字（「3割から4割」を描く35％など）は原稿に無い。絵に書かれないように、毎回断る
-_GUIDE_ONLY = ". These are drawing guides only, draw them exactly but never write them: the only numbers in the picture are inside 「」"
+# 長さと角度は、数字を使わず英語の言葉で渡す。「29」「100」と数字で渡した時は、「書かない」と断っても、
+# 本番の画像AIがその数字と「」の印を棒の上に書いた（2027-01-01 の本番の試し）
+_SHARES = tuple((top / bottom, words) for top, bottom, words in (
+    (1, 100, "one hundredth"), (1, 50, "one fiftieth"), (1, 30, "one thirtieth"), (1, 20, "one twentieth"), (1, 15, "one fifteenth"),
+    (1, 12, "one twelfth"), (1, 10, "one tenth"), (1, 8, "one eighth"), (3, 20, "three twentieths"), (1, 6, "one sixth"), (1, 5, "one fifth"),
+    (1, 4, "one quarter"), (3, 10, "three tenths"), (1, 3, "one third"), (3, 8, "three eighths"), (2, 5, "two fifths"),
+    (9, 20, "nine twentieths"), (1, 2, "half"), (11, 20, "eleven twentieths"), (3, 5, "three fifths"), (5, 8, "five eighths"),
+    (2, 3, "two thirds"), (7, 10, "seven tenths"), (3, 4, "three quarters"), (4, 5, "four fifths"), (5, 6, "five sixths"),
+    (7, 8, "seven eighths"), (9, 10, "nine tenths"), (19, 20, "nineteen twentieths")))
+_DRAW_ONLY = (". Draw these proportions exactly; they are never written. The only numbers in the picture are the ones inside 「」, "
+              "and the marks 「」 themselves are not drawn")
+
+
+def _share(value: float, full: str = "almost") -> str:
+    """0.29 → three tenths。いちばん近い、言葉で言える割合。"""
+    return full if value > 0.975 else min(_SHARES, key=lambda one: abs(math.log(max(value, 0.001) / one[0])))[1]
 
 
 def _chart_line(chart: dict) -> str:
@@ -300,33 +315,34 @@ def _chart_line(chart: dict) -> str:
         return ""
     label = "; ".join
     if chart["form"] in ("down", "up"):
-        after = [(one, 100 - value if chart["form"] == "down" else 100 + value) for one, value in items]
-        top = max(100, *(value for _, value in after))
+        after = [(one, 1 - value / 100 if chart["form"] == "down" else 1 + value / 100) for one, value in items]
         if min(value for _, value in after) < 0:
             return ""
-        return (f"for each item two bars side by side on one zero baseline, before (pale grey-blue) then after (navy); heights, with "
-                f"the tallest bar as 100: " + label(f"「{one['name']}」「{one['shown']}」 before {100 * 100 / top:.3g}, after {100 * value / top:.3g}"
-                                                        for one, value in after) + _GUIDE_ONLY)
+        return ("for each item two bars side by side on one zero baseline, before (pale grey-blue) then after (navy), all the before bars "
+                "equally tall: " + label(f"「{one['name']}」「{one['shown']}」, " + (
+                    f"the after bar is {_share(value)} as tall as its before bar" if value <= 1
+                    else f"the before bar is {_share(1 / value)} as tall as its after bar") for one, value in after) + _DRAW_ONLY)
     if chart["form"] == "pie":
         shares = all(re.search("[%％割]|分の|半分|半数", one["shown"]) for one, _ in items)
         whole = 100 if shares else sum(value for _, value in items)
         if not whole or sum(value for _, value in items) > whole * 1.01 or (len(items) == 1 and not shares):
             return ""
-        parts = label(f"「{one['name']}」「{one['shown']}」 takes {360 * value / whole:.0f} of the 360 degrees"
-                      for one, value in items)
-        rest = 360 - sum(360 * value / whole for _, value in items)
+        rest = 1 - sum(value for _, value in items) / whole
         thin = min(value for _, value in items) < whole * 0.12
-        return (f"one pie chart starting at 12 o'clock, clockwise: {parts}"
-                + (f"; the other {rest:.0f} degrees are one plain grey-blue slice without words" if rest > 1.8 else "")
-                + _GUIDE_ONLY + ". Each name and its number share one plate inside their slice"  # 外と中の両方に同じ札が出ないよう、置き場所を1つに決める
+        return ("one pie chart, clockwise from the top: "
+                + label(f"「{one['name']}」「{one['shown']}」 fills {_share(value / whole, 'almost all')} of the circle" for one, value in items)
+                + (f"; the remaining {_share(rest, 'almost all')} of the circle is one plain grey-blue slice without words" if rest > 0.005 else "")
+                + _DRAW_ONLY + ". Each name and its number share one plate inside their slice"  # 外と中の両方に同じ札が出ないよう、置き場所を1つに決める
                 + (", or outside a thin slice with a short leader line" if thin else ""))
     top = max(value for _, value in items)
     if len(items) < 2 or not top:
         return ""
-    what = ("one line chart, points left to right in this order, height above the zero baseline" if chart["form"] == "line"
-            else "bars side by side from one zero baseline, height")
-    return f"{what}, with the tallest as 100: " + label(
-        f"「{one['name']}」「{one['shown']}」 = {100 * value / top:.3g}" for one, value in items) + _GUIDE_ONLY
+    line = chart["form"] == "line"
+    what = "one line chart, points left to right in this order" if line else "bars side by side from one zero baseline"
+    return f"{what}: " + label(f"「{one['name']}」「{one['shown']}」, " + (
+        ("the highest point" if line else "the tallest bar") if value == top
+        else f"{_share(value / top)} as {'high as the highest point' if line else 'tall as the tallest bar'}")
+        for one, value in items) + _DRAW_ONLY
 
 
 def _flag(name: str, when: str) -> str:
@@ -463,7 +479,7 @@ def _brief(design: dict, ex: dict, colors: str, no_text: bool) -> str:
                  *(["the chart words above"] if chart else [])]
         # 採用された絵の文字は、画面の高さの5〜8%。画像AIは言われた大きさより少し大きく描く
         size = "one thirteenth" if len(words) + len(named) <= 3 and not chart else "one sixteenth"
-        lines.append("WORDS: only these Japanese words, each once, exactly as written: " + "; ".join(every)
+        lines.append("WORDS: only these Japanese words, each once, exactly as written but without the 「」 marks: " + "; ".join(every)
                      + f". Bold gothic (sans-serif) letters about {size} of the picture height, deep navy on a pale rounded plate or "
                        "white on a navy plate. No title and no other text in any language.")
     else:

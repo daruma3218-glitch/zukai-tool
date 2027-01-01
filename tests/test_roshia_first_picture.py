@@ -8,6 +8,7 @@ import inspect
 import json
 from io import BytesIO
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 
@@ -282,20 +283,35 @@ def chart(form, *items):
 
 def test_chart_lengths_are_calculated_not_guessed():
     thin = chart("pie", ("極東", "5％"))
-    assert "「極東」「5％」 takes 18 of the 360 degrees; the other 342 degrees" in thin and "leader line" in thin
+    assert "「極東」「5％」 fills one twentieth of the circle; the remaining nineteen twentieths of the circle" in thin and "leader line" in thin
     both = chart("pie", ("シベリア", "1700万人"), ("極東", "800万人"))
-    assert "takes 245 of the 360 degrees" in both and "takes 115 of the 360 degrees" in both and "the other" not in both
+    assert "「1700万人」 fills two thirds of" in both and "「800万人」 fills one third of" in both and "the remaining" not in both
     assert "share one plate inside their slice" in both and "leader line" not in both
     bars = chart("bar", ("1917年", "20万人"), ("1921年", "70万人"), ("1933年", "350万人"))
-    assert "「20万人」 = 5.71; " in bars and "「70万人」 = 20; " in bars and "「350万人」 = 100." in bars
-    assert "line chart" in chart("line", ("a", "1"), ("b", "2"))
-    assert "「半分」 takes 180 of the 360 degrees" in chart("pie", ("東側", "半分"))
-    assert "「11％下落」 before 100, after 89." in chart("down", ("実質GDP", "11％下落"))
-    assert "「2割」 before 83.3, after 100." in chart("up", ("兵力", "2割")) and not chart("down", ("a", "120%"))
-    # 幅で言う割合は真ん中で描くが、原稿に無い「35％」を絵に書かせない（試し描きで書かれた）
-    back = chart("pie", ("故郷へ引き返した人", "3割から4割"))
-    assert "takes 126 of the 360 degrees" in back and "35" not in back and all("never write them" in line for line in (back, both, bars))
-    # 比べる相手の無い数・読めない数・足すと100%を超える割合は、グラフにしない
+    assert "「20万人」, one twentieth as tall as" in bars and "「70万人」, one fifth as tall as" in bars and "「350万人」, the tallest bar." in bars
+    line = chart("line", ("1926年", "150万人"), ("1991年", "900万人"))
+    assert "line chart" in line and "「150万人」, one sixth as high as the highest point; " in line and "「900万人」, the highest point." in line
+    assert "「半分」 fills half of the circle" in chart("pie", ("東側", "半分"))
+    assert "「11％下落」, the after bar is nine tenths as tall as its before bar" in chart("down", ("実質GDP", "11％下落"))
+    up = chart("up", ("兵力", "2割"))
+    assert "「2割」, the before bar is five sixths as tall as its after bar" in up and not chart("down", ("a", "120%"))
+    assert "almost as tall as the tallest bar" in chart("bar", ("a", "99"), ("b", "100")) and chart("bar", ("a", "0人"), ("b", "5人"))
+    assert "「99％」 fills almost all of the circle" in chart("pie", ("a", "99％"))
+
+
+@pytest.mark.parametrize("form, items", [
+    ("bar", (("侵攻直前", "20〜25％"), ("数週間後", "75〜80％"))), ("line", (("1926年", "150万人"), ("1991年", "900万人"))),
+    ("pie", (("極東", "5％"),)), ("pie", (("故郷へ引き返した人", "3割から4割"),)), ("down", (("実質GDP", "11％下落"),)),
+    ("up", (("兵力", "2割"),))])
+def test_no_calculated_number_can_end_up_in_the_picture(form, items):
+    """本番の試しで、目安の「29」「100」が棒の上に書かれた。原稿の数字のほかに、数字を1つも渡さない（2027-01-01）。"""
+    text = chart(form, *items)
+    assert text and not re.search(r"\d", re.sub("「[^」]*」", "", text))
+    assert "never written" in text and "the marks 「」 themselves are not drawn" in text
+
+
+def test_numbers_that_cannot_be_compared_make_no_chart():
+    # 比べる相手の無い数・読めない数・足すと100%を超える割合
     assert not any((chart("bar", ("a", "5人")), chart("bar", ("a", "多数"), ("b", "2")), chart("pie", ("a", "60%"), ("b", "70%")),
                     chart("pie", ("a", "800万人")), chart("bar")))
 
@@ -304,7 +320,7 @@ def test_the_chart_comes_first_and_its_motif_stays_small(monkeypatch):
     excerpt = "ロシア連邦全体の３分の２をこの東ロシアが占めています。"
     one = design(type="chart", words=[], chart={"form": "pie", "items": [{"name": "東ロシア", "shown": "３分の２"}]})
     lines = made(monkeypatch, point(1, "chart", excerpt), one)["prompt"].split("\n")
-    assert lines[1].startswith("CHART, the main subject: one pie chart") and "takes 240 of the 360 degrees" in lines[1]
+    assert lines[1].startswith("CHART, the main subject: one pie chart") and "fills two thirds of the circle" in lines[1]
     assert lines[2].startswith("PICTURE: smaller, beside the chart")
 
 
@@ -314,7 +330,7 @@ def test_single_number_is_not_forced_into_a_chart(monkeypatch):
     assert got["type"] == "illustration" and "CHART" not in got["prompt"] and "「350万人」" in got["prompt"]
     ex = point(kind="chart", excerpt="党員は20万人から350万人に増えました。")
     got = made(monkeypatch, ex, design(chart={"form": "bar", "items": [{"name": "", "shown": "20万人"}, {"name": "党員", "shown": "350万人"}]}))
-    assert got["type"] == "chart" and "「350万人」 = 100" in got["prompt"] and got["used_labels"] == ["20万人", "党員", "350万人"]
+    assert got["type"] == "chart" and "「350万人」, the tallest bar" in got["prompt"] and got["used_labels"] == ["20万人", "党員", "350万人"]
 
 
 # ---- 描く前の点検 ----
