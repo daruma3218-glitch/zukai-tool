@@ -16,6 +16,11 @@ import time
 import urllib.request
 
 CONTROL_PATH = "/_ops/deploy/drain"
+# 入れ替えの直前に作業が始まっていた時、Render の側で終わりを待つ長さ。過ぎたら保留で終わり、動いている方が後で出し直す。
+# 待つ間も Render のビルド時間を使うので、短い作業（出典の読み込み・1枚の直しなど）が終わる長さまでにする（2027-01-01）
+PREDEPLOY_WAIT_SECONDS = 5 * 60
+PREDEPLOY_POLL_SECONDS = 10
+RETRY_AFTER_SECONDS = 90
 MESSAGE = "更新を準備しています。実行中の生成が完了するまで待機し、自動で更新します。保存済みの結果は閲覧・ダウンロードできます。"
 SEALED_MESSAGE = "スタジオを新しい版に入れ替えています（5分ほど）。保存済みの内容は見られます。終わってから、もう一度お試しください。"
 STUCK_MESSAGE = "更新がうまく進まず、受付を止めています。30分ほどで自動で元に戻ります。急ぐ時は管理者に連絡してください。"
@@ -118,8 +123,9 @@ class DeployGuard:
                 return {"ready": False, "retry": False, "reason": "unreadable_state"}
             if not state or state.get("target") != target:
                 state = {"target": target, "phase": "waiting", "attempts": 0,
-                         "source_instance": self.instance, "requested_at": self.clock(),
-                         "retry_after": self.clock() + 90}
+                         "source_instance": self.instance, "requested_at": self.clock()}
+            # Pre-Deploy が問い合わせを続けている間は、こちらから出し直さない（入れ替えが二重に走らないように）
+            state["retry_after"] = max(state.get("retry_after", 0), self.clock() + RETRY_AFTER_SECONDS)
             ready = not self._busy()
             if ready:
                 state.update(phase="sealed", closed_at=self.clock())
@@ -269,8 +275,12 @@ def install(module, root):
     return guard
 
 
-def predeploy():
-    """Fail this attempt quickly while busy; the running server retries on idle."""
+def predeploy(*, wait=PREDEPLOY_WAIT_SECONDS, clock=time.time, sleep=time.sleep):
+    """Ask the running server to close intake; the running server retries on idle if this attempt gives up.
+
+    作業中なら、短い間だけ聞き直して待つ。以前は1回で保留にしていたので、1〜2分で終わる作業に当たっただけで、
+    Render が「Deploy failed」のメールを送り、ビルドからやり直していた（2027-01-01 10:41）。
+    """
     from urllib.parse import urlsplit
     url = os.environ["RENDER_EXTERNAL_URL"]
     parsed = urlsplit(url)
@@ -278,21 +288,34 @@ def predeploy():
     if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".onrender.com") or parsed.username or parsed.password:
         raise RuntimeError("RENDER_EXTERNAL_URL must be the Render HTTPS hostname")
     body = json.dumps({"target": os.environ["RENDER_GIT_COMMIT"]}).encode()
-    stamp = str(int(time.time()))
-    request = urllib.request.Request(url.rstrip("/") + CONTROL_PATH, data=body,
-        headers={"Content-Type": "application/json", "X-Deploy-Time": stamp,
-                 "X-Deploy-Signature": signature(os.environ["SECRET_KEY"], stamp, body)})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
-    try:
+
+    def ask():
+        stamp = str(int(clock()))  # 署名は1分で切れるので、聞くたびに付け直す
+        request = urllib.request.Request(url.rstrip("/") + CONTROL_PATH, data=body,
+            headers={"Content-Type": "application/json", "X-Deploy-Time": stamp,
+                     "X-Deploy-Signature": signature(os.environ["SECRET_KEY"], stamp, body)})
         with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
-            result = json.load(response)
-    except Exception:
-        raise SystemExit("Deployment guard unavailable; keeping existing instance running") from None
-    if result.get("ready") is not True:
-        reason = "automatic retry queued after generation" if result.get("retry") else "operator review required"
-        raise SystemExit("Deployment postponed: " + reason)
+            return json.load(response)
+
+    deadline, result = clock() + wait, None
+    while True:
+        first = result is None
+        try:
+            result = ask()
+        except Exception:
+            if first:  # 途中の1回だけつながらない時は、次の問い合わせで確かめる
+                raise SystemExit("Deployment guard unavailable; keeping existing instance running") from None
+        if result.get("ready") is True:
+            break
+        if not result.get("retry") or clock() >= deadline:
+            reason = "automatic retry queued after generation" if result.get("retry") else "operator review required"
+            raise SystemExit("Deployment postponed: " + reason)
+        if first:
+            print(f"Work is running; asking again for up to {wait // 60} minutes", flush=True)
+        sleep(PREDEPLOY_POLL_SECONDS)
     print("Generation drained; new work blocked until replacement is ready")
 
 

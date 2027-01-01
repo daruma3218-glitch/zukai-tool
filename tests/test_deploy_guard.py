@@ -215,6 +215,75 @@ def test_predeploy_fails_closed_on_endpoint_error(monkeypatch):
         predeploy()
 
 
+class RunningServer:
+    """Pre-Deploy から見た、いま動いているサーバー。聞かれるたびに、本物の DeployGuard の入口へ渡す。"""
+
+    def __init__(self, monkeypatch, guard, ends_at, offline=()):
+        import urllib.request
+        self.guard, self.ends_at, self.offline, self.now, self.asked = guard, ends_at, set(offline), 1000, []
+        guard.clock = lambda: self.now
+        guard.jobs_busy.side_effect = lambda: self.now < self.ends_at
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+        monkeypatch.setenv("RENDER_GIT_COMMIT", SHA)
+        monkeypatch.setenv("SECRET_KEY", "test-only")
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *args: self)
+
+    def open(self, sent, timeout):
+        self.asked.append(self.now)
+        if len(self.asked) in self.offline:
+            raise OSError("no network")
+        status, body = request(self.guard, path=CONTROL_PATH, CONTENT_LENGTH=str(len(sent.data)),
+            **{"wsgi.input": io.BytesIO(sent.data), "HTTP_X_DEPLOY_TIME": sent.headers["X-deploy-time"],
+               "HTTP_X_DEPLOY_SIGNATURE": sent.headers["X-deploy-signature"]})
+        assert status == "200 OK"  # 署名は1分で切れる。待っている間も、毎回通ること
+        return io.BytesIO(body)
+
+    def sleep(self, seconds):  # 待つ間も、動いている方の見張りは15秒ごとに回っている
+        self.now += seconds
+        self.guard.tick()
+
+    def predeploy(self):
+        from deploy_guard import predeploy
+        predeploy(clock=lambda: self.now, sleep=self.sleep)
+
+
+def test_predeploy_waits_for_short_work_instead_of_failing(monkeypatch, guard):
+    """2027-01-01 10:41 の失敗メール：1〜2分で終わる作業に当たっただけで、入れ替えを失敗にしていた。"""
+    server = RunningServer(monkeypatch, guard, ends_at=1000 + 135, offline={3})
+    server.predeploy()
+    assert server.asked[0] == 1000 and 1135 <= server.asked[-1] <= 1150
+    assert guard._read()["phase"] == "sealed"
+    guard.trigger.assert_not_called()  # 待っている間に、動いている方がもう1つの入れ替えを頼まない
+
+
+def test_predeploy_gives_up_on_long_work_and_the_server_retries_once(monkeypatch, guard):
+    from deploy_guard import PREDEPLOY_WAIT_SECONDS
+    server = RunningServer(monkeypatch, guard, ends_at=1000 + 1800)
+    with pytest.raises(SystemExit, match="postponed: automatic retry"):
+        server.predeploy()
+    assert server.asked[-1] - 1000 == PREDEPLOY_WAIT_SECONDS <= 600  # Render の中で長く待たない
+    guard.trigger.assert_not_called()
+    server.now = 2800
+    guard.tick()
+    guard.tick()
+    guard.trigger.assert_called_once_with("test-hook")
+
+
+def test_predeploy_does_not_wait_for_what_only_a_person_can_fix(monkeypatch, guard):
+    guard.file.write_text("broken", encoding="utf-8")
+    server = RunningServer(monkeypatch, guard, ends_at=0)
+    with pytest.raises(SystemExit, match="operator review required"):
+        server.predeploy()
+    assert len(server.asked) == 1
+
+
+def test_predeploy_stops_at_once_when_the_server_never_answered(monkeypatch, guard):
+    server = RunningServer(monkeypatch, guard, ends_at=0, offline={1})
+    with pytest.raises(SystemExit, match="keeping existing instance"):
+        server.predeploy()
+    assert len(server.asked) == 1 and not guard.file.exists()
+
+
 @pytest.mark.parametrize("status", [200, 202])
 def test_hook_accepts_started_or_queued_without_ref(monkeypatch, status):
     import urllib.request
